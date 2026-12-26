@@ -1,0 +1,31 @@
+# Locally supplied build references and caches
+vendor/
+.dotnet/
+.dotnet-home/
+.nuget/
+.tmp/
+
+# Build outputs and packaged binaries
+**/bin/
+**/obj/
+**/__pycache__/
+artifacts/
+dist/
+*.dll
+*.pdb
+*.zip
+
+# Local configs, backups, logs, and saves
+Directory.Build.local.props
+backups/
+local-config.json
+*.local.json
+*.log
+*.dmp
+*.jsonl
+*.sav
+*.save
+MelonPreferences.cfg
+Player.log
+MelonLoader.log
+DataStore/

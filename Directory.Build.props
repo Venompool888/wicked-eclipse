@@ -1,0 +1,134 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>none</DebugType>
+    <IncludeSourceRevisionId>false</IncludeSourceRevisionId>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+  </PropertyGroup>
+
+  <Import Project="$(MSBuildThisFileDirectory)Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
+
+  <PropertyGroup>
+    <VendorDir Condition="'$(VendorDir)' == '' and Exists('$(MSBuildThisFileDirectory)vendor')">$(MSBuildThisFileDirectory)vendor</VendorDir>
+    <VendorDir Condition="'$(VendorDir)' == ''">$(MSBuildThisFileDirectory)vendor</VendorDir>
+    <VendorGeneratedDir Condition="'$(VendorGeneratedDir)' == ''">$(VendorDir)/generated</VendorGeneratedDir>
+    <VendorRefsDir Condition="'$(VendorRefsDir)' == ''">$(VendorDir)/refs</VendorRefsDir>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <_EclipseNullDevice Condition="'$(OS)' == 'Windows_NT'">NUL</_EclipseNullDevice>
+    <_EclipseNullDevice Condition="'$(OS)' != 'Windows_NT'">/dev/null</_EclipseNullDevice>
+    <_EclipsePct Condition="'$(OS)' == 'Windows_NT'">%%</_EclipsePct>
+    <_EclipsePct Condition="'$(OS)' != 'Windows_NT'">%</_EclipsePct>
+  </PropertyGroup>
+
+  <Target Name="InjectEclipseBuildMetadata" BeforeTargets="GetAssemblyAttributes" Condition="'$(IsTestProject)' != 'true' and '$(SkipEclipseGitMetadata)' != 'true'">
+    <!-- MSBuild 17.3 workers omit empty environment variables. Git rejects
+         the entire config if a numbered key loses its empty value. Restore
+         only the missing pairs for these Git invocations, never override
+         a non-empty option or persist machine settings. -->
+    <ItemGroup Condition="'$(GIT_CONFIG_COUNT)' != '' and '$(GIT_CONFIG_COUNT)' != '0'">
+      <_EclipseEnvNames Include="$([System.Environment]::GetEnvironmentVariables().Keys)" />
+      <_EclipseConfigKeys Include="@(_EclipseEnvNames)"
+                          Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(_EclipseEnvNames.Identity)', '^GIT_CONFIG_KEY_[0-9]+$'))">
+        <ValueName>$([System.String]::Copy('%(Identity)').Replace('_KEY_', '_VALUE_'))</ValueName>
+      </_EclipseConfigKeys>
+      <_EclipseGitEnvironment Include="%(_EclipseConfigKeys.ValueName)="
+                              Condition="'%(_EclipseConfigKeys.ValueName)' != '' and $([System.String]::IsNullOrEmpty($([System.Environment]::GetEnvironmentVariable('%(_EclipseConfigKeys.ValueName)'))))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_EclipseHasGit Condition="Exists('$(MSBuildThisFileDirectory).git')">true</_EclipseHasGit>
+      <_EclipseGitExe>git</_EclipseGitExe>
+      <_EclipseGitExe Condition="'$(OS)' == 'Windows_NT' and '$(ProgramFiles)' != '' and Exists('$(ProgramFiles)\Git\cmd\git.exe')">$(ProgramFiles)\Git\cmd\git.exe</_EclipseGitExe>
+      <_EclipseGitExe Condition="'$(OS)' == 'Windows_NT' and '$(_EclipseGitExe)' == 'git' and '$(LOCALAPPDATA)' != '' and Exists('$(LOCALAPPDATA)\Programs\Git\cmd\git.exe')">$(LOCALAPPDATA)\Programs\Git\cmd\git.exe</_EclipseGitExe>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_EclipseGitExe)&quot; --no-optional-locks status --porcelain=v2 --branch -- . 2&gt;$(_EclipseNullDevice)"
+          EnvironmentVariables="@(_EclipseGitEnvironment)"
+          Condition="'$(_EclipseHasGit)' == 'true'"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="Low"
+          StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_EclipseStatusLines" />
+      <Output TaskParameter="ExitCode" PropertyName="_EclipseStatusExitCode" />
+    </Exec>
+    <Exec Command="&quot;$(_EclipseGitExe)&quot; -c core.quotepath=false log -n 1 --format=&quot;$(_EclipsePct)h $(_EclipsePct)s&quot; -- . 2&gt;$(_EclipseNullDevice)"
+          EnvironmentVariables="@(_EclipseGitEnvironment)"
+          Condition="'$(_EclipseHasGit)' == 'true'"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="Low"
+          StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_EclipseProjectLog" />
+      <Output TaskParameter="ExitCode" PropertyName="_EclipseProjectLogExitCode" />
+    </Exec>
+    <ItemGroup Condition="'$(_EclipseStatusExitCode)' == '0'">
+      <_EclipseBranchHeadLine Include="@(_EclipseStatusLines)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('# branch.head '))" />
+      <_EclipseBranchOidLine Include="@(_EclipseStatusLines)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('# branch.oid '))" />
+      <_EclipseDirtyLines Include="@(_EclipseStatusLines)" Condition="!$([System.String]::Copy('%(Identity)').StartsWith('# '))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_EclipseBranchRaw>@(_EclipseBranchHeadLine)</_EclipseBranchRaw>
+      <_EclipseRepoOidRaw>@(_EclipseBranchOidLine)</_EclipseRepoOidRaw>
+      <_EclipseProjectStatus>@(_EclipseDirtyLines)</_EclipseProjectStatus>
+
+      <_EclipseBranch Condition="'$(_EclipseStatusExitCode)' == '0' and $(_EclipseBranchRaw.StartsWith('# branch.head '))">$(_EclipseBranchRaw.Substring(14).Trim())</_EclipseBranch>
+      <_EclipseBranch Condition="'$(_EclipseBranch)' == '(detached)'">HEAD</_EclipseBranch>
+      <_EclipseBranch Condition="'$(_EclipseBranch)' == ''">unknown</_EclipseBranch>
+
+      <_EclipseRepoOid Condition="'$(_EclipseStatusExitCode)' == '0' and $(_EclipseRepoOidRaw.StartsWith('# branch.oid '))">$(_EclipseRepoOidRaw.Substring(13).Trim())</_EclipseRepoOid>
+      <_EclipseRepoCommit Condition="'$(_EclipseRepoOid)' != '' and '$(_EclipseRepoOid)' != '(initial)' and $(_EclipseRepoOid.Length) &gt;= 7">$(_EclipseRepoOid.Substring(0, 7))</_EclipseRepoCommit>
+      <_EclipseRepoCommit Condition="'$(_EclipseRepoCommit)' == ''">unknown</_EclipseRepoCommit>
+
+      <_EclipseLogSep Condition="'$(_EclipseProjectLogExitCode)' == '0' and '$(_EclipseProjectLog)' != ''">$(_EclipseProjectLog.IndexOf(' '))</_EclipseLogSep>
+      <_EclipseProjectCommit Condition="'$(_EclipseProjectLogExitCode)' == '0' and '$(_EclipseLogSep)' != '' and $(_EclipseLogSep) &gt; 0">$(_EclipseProjectLog.Substring(0, $(_EclipseLogSep)))</_EclipseProjectCommit>
+      <_EclipseProjectCommit Condition="'$(_EclipseProjectLogExitCode)' == '0' and '$(_EclipseProjectLog)' != '' and '$(_EclipseProjectCommit)' == ''">$(_EclipseProjectLog)</_EclipseProjectCommit>
+      <_EclipseProjectSubject Condition="'$(_EclipseProjectLogExitCode)' == '0' and '$(_EclipseLogSep)' != '' and $(_EclipseLogSep) &gt; 0">$(_EclipseProjectLog.Substring($([MSBuild]::Add($(_EclipseLogSep), 1))))</_EclipseProjectSubject>
+
+      <_EclipseCommit Condition="'$(_EclipseProjectCommit)' != ''">$(_EclipseProjectCommit)</_EclipseCommit>
+      <_EclipseCommit Condition="'$(_EclipseCommit)' == ''">$(_EclipseRepoCommit)</_EclipseCommit>
+
+      <_EclipseDirty>unknown</_EclipseDirty>
+      <_EclipseDirty Condition="'$(_EclipseStatusExitCode)' == '0' and '$(_EclipseProjectStatus)' == '' and '$(_EclipseProjectCommit)' != ''">false</_EclipseDirty>
+      <_EclipseDirty Condition="'$(_EclipseProjectStatus)' != '' or ('$(_EclipseHasGit)' == 'true' and '$(_EclipseProjectLogExitCode)' == '0' and '$(_EclipseProjectCommit)' == '')">true</_EclipseDirty>
+
+      <_EclipseSubject Condition="'$(_EclipseProjectSubject)' != ''">$(_EclipseProjectSubject)</_EclipseSubject>
+      <_EclipseSubject Condition="'$(_EclipseSubject)' == '' and '$(_EclipseHasGit)' == 'true' and '$(_EclipseProjectLogExitCode)' == '0' and '$(_EclipseProjectCommit)' == ''">uncommitted-new-project</_EclipseSubject>
+      <_EclipseSubject Condition="'$(_EclipseSubject)' == ''">unknown</_EclipseSubject>
+
+      <_EclipseSubject>$([System.String]::Copy('$(_EclipseSubject)').Replace($([System.Char]::ConvertFromUtf32(13)), '').Replace($([System.Char]::ConvertFromUtf32(10)), ' ').Replace($([System.Char]::ConvertFromUtf32(34)), $([System.Char]::ConvertFromUtf32(39))).Replace($([System.Char]::ConvertFromUtf32(59)), $([System.Char]::ConvertFromUtf32(44))).Trim())</_EclipseSubject>
+      <_EclipseSubject Condition="$(_EclipseSubject.Length) &gt; 72">$(_EclipseSubject.Substring(0, 72))...</_EclipseSubject>
+
+      <_EclipseNote Condition="'$(BuildNote)' != ''">$([System.String]::Copy('$(BuildNote)').Replace($([System.Char]::ConvertFromUtf32(13)), '').Replace($([System.Char]::ConvertFromUtf32(10)), ' ').Replace($([System.Char]::ConvertFromUtf32(34)), $([System.Char]::ConvertFromUtf32(39))).Replace($([System.Char]::ConvertFromUtf32(59)), $([System.Char]::ConvertFromUtf32(44))).Trim())</_EclipseNote>
+
+      <_EclipseBuiltAt>$([System.DateTime]::Now.ToString('yyyy-MM-dd HH:mm'))</_EclipseBuiltAt>
+      <_EclipseCommitTag>$(_EclipseCommit)</_EclipseCommitTag>
+      <_EclipseCommitTag Condition="'$(_EclipseDirty)' == 'true'">$(_EclipseCommit)+WIP</_EclipseCommitTag>
+      <_EclipseDirtyLabel>unknown</_EclipseDirtyLabel>
+      <_EclipseDirtyLabel Condition="'$(_EclipseDirty)' == 'true'">dirty</_EclipseDirtyLabel>
+      <_EclipseDirtyLabel Condition="'$(_EclipseDirty)' == 'false'">clean</_EclipseDirtyLabel>
+
+      <_EclipseDisplayVersion Condition="'$(Version)' != ''">$(Version)</_EclipseDisplayVersion>
+      <_EclipseDisplayVersion Condition="'$(_EclipseDisplayVersion)' == ''">0.0.0</_EclipseDisplayVersion>
+      <InformationalVersion>$(_EclipseDisplayVersion) | $(_EclipseCommitTag) ($(_EclipseBranch), $(_EclipseDirtyLabel)) | $(_EclipseBuiltAt) | $(_EclipseSubject)</InformationalVersion>
+      <InformationalVersion Condition="'$(_EclipseNote)' != ''">$(InformationalVersion) | note: $(_EclipseNote)</InformationalVersion>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyMetadata Include="GitBranch" Value="$(_EclipseBranch)" />
+      <AssemblyMetadata Include="GitCommit" Value="$(_EclipseCommit)" />
+      <AssemblyMetadata Include="GitRepoCommit" Value="$(_EclipseRepoCommit)" />
+      <AssemblyMetadata Include="GitDirty" Value="$(_EclipseDirty)" />
+      <AssemblyMetadata Include="GitSubject" Value="$(_EclipseSubject)" />
+      <AssemblyMetadata Include="BuiltAt" Value="$(_EclipseBuiltAt)" />
+      <AssemblyMetadata Include="BuildNote" Value="$(_EclipseNote)" Condition="'$(_EclipseNote)' != ''" />
+      <AssemblyMetadata Include="TargetLine" Value="openbeta" />
+    </ItemGroup>
+  </Target>
+</Project>

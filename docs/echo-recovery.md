@@ -4,13 +4,13 @@ Starting with **1.0.0**, `CrucibleRestoration` (formerly `EchoTrialRestoration`)
 
 - Fresh installs write no `[CrucibleRestoration]` or `[EchoTrialRestoration]` section to `UserData/MelonPreferences.cfg`, and stale entries from older configs are completely ignored.
 - Shared-realm co-op, repeated pool re-entry, golden Echo Bag recovery, Echo Boon recovery, legacy Trial 1 entry, and offline Trial 1 **75%** enemy scaling are all active out of the box.
-- All co-op peers only need to run the **same DLL build** (compare the `Build:` and `[coop] parity=` lines in startup logs). Matchmaking and instanced realms remain gated.
+- Use the **same DLL build** across peers. Compare `Build:` at startup and `[coop] parity=` on realm entry. Matchmaking and instanced realms remain gated.
 
 > **Upgrade note**: When upgrading from `EchoTrialRestoration`, delete old `Mods\EchoTrialRestoration.dll` before installing `Mods\CrucibleRestoration.dll` to avoid double-loading conflicts.
 
 ## Golden Echo Bag
 
-Enabled by default in `1.0.0`: on death, unspent echoes for the current run stay behind in a golden bag at the death position. When falling into an abyss, both the bag position and re-entry floor check use the player's last safe ledge position on that floor (falling back to the previous recorded ledge, or the native death position if neither is valid). Teammates can see the bag, but only the owner can collect it after re-entering the same floor via the pool. Uses a recolored clone of the native full-inventory drop bag model and particles without creating inventory items.
+On death, unspent echoes for the current run stay behind in a golden bag at the death position. When falling into an abyss, both the bag position and re-entry floor check use the player's last safe ledge position on that floor (falling back to the previous recorded ledge, or the native death position if neither is valid). Teammates can see the bag, but only the owner can collect it after re-entering the same floor via the pool. Uses a recolored clone of the native full-inventory drop bag model and particles without creating inventory items.
 
 - Zero balance leaves no bag. Dying again keeps only the latest drop; in-place revival does not grant a second refund. If teammates have already moved to a later floor, the previous floor's bag cannot be claimed.
 - Tracked per character per run; cleared on exit, wipe, or completion and never saved to disk. Uses an idle 128-byte instance component on the run's trial state entity; skips with a warning if already occupied.
@@ -23,22 +23,24 @@ Enabled by default in `1.0.0`: on death, unspent echoes for the current run stay
 
 ## Echo Knight abyss-fall rescue
 
-During Trial 1 co-op, whenever a surviving teammate is in the same encounter, falling off a ledge downs the player near their last safe ledge on that floor so the game creates a revive interaction point there. This works independently of re-entry and Echo Bags (all three are enabled by default in `1.0.0`). Swimming, drowning, ordinary combat deaths, and full wipes are untouched.
+During Trial 1’s Echo Knight fight in co-op, whenever a surviving teammate is in the same encounter, falling off a ledge downs the player near their last safe ledge on that floor so the game creates a revive interaction point there. This works independently of re-entry and Echo Bags. Swimming, drowning, ordinary combat deaths, and full wipes are untouched.
 
 Test once in the mounted phase and once on foot, swapping roles. Confirm both peers see the same downed position, the reviver can channel on the platform, interrupting allows retrying, reviving leaves the player grounded in combat, and no golden bag is spawned on an in-place rescue.
 
 ## Echo Boon recovery
 
-Enabled by default in `1.0.0`: re-entering the same run via the pool restores active boons after the native teleport is accepted, regardless of Echo Bag balance or pickup. If teammates have moved ahead, boons carry into the later floor.
+Re-entering the same run via the pool restores active boons after the native teleport is accepted, regardless of Echo Bag balance or pickup. If teammates have moved ahead, boons carry into the later floor.
 
 Active boon instances and purchase records (including stacks, paused state, bonus boons, and remaining waves) are captured on verified frames. Re-entry restores purchase caps and passive modifiers while skipping purchase/one-shot effects. In-place revives keep native state directly. Snapshot buffers use frame-heap offsets for the current run and are released on re-entry, replacement, exit, or run end.
 
 Test with two players holding distinct boons and stacks. Spend all echoes before dying, re-enter, and confirm boons and stats apply immediately before touching any bag; repeating re-entry must not add extra stacks.
 
-## Enemy scaling: offline vs shared realms
+## Trial 1 enemy scaling
 
-- **Shared realms** **always** use native enemy HP and damage (`Cooperative.ReduceTrialEnemyStats = false`), including when solo in a shared realm, on reconnects, and during predicted rollbacks. Old `[EchoTrialRestoration]` / `[CrucibleRestoration]` / `ReduceTrialEnemyStats` cfg lines are ignored. Check `[coop]` log lines upon entering a shared realm.
-- **Offline worlds** enable Trial 1 **75%** scaling by default in `1.0.0`: regular enemies and bosses in Trial 1 have their max HP and outgoing damage scaled to 75% of native values. Switching back from a shared realm to an offline world restores this built-in offline rule automatically.
+[Boss Rush](boss-rush.md) has its own final encounter adjustments in both solo and co-op. The 75% rule below applies only to Trial 1.
+
+- **Shared realms** use native Trial 1 enemy HP and damage (`Cooperative.ReduceTrialEnemyStats = false`), including when solo in a shared realm, on reconnects, and during predicted rollbacks. Old `[EchoTrialRestoration]` / `[CrucibleRestoration]` / `ReduceTrialEnemyStats` cfg lines are ignored. Check `[coop]` log lines upon entering a shared realm.
+- **Offline worlds** scale Trial 1 enemy and boss max HP and outgoing damage to **75%** of native values. Switching back from a shared realm to an offline world restores this built-in offline rule automatically.
 
 Details:
 

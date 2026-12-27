@@ -73,6 +73,24 @@ namespace CrucibleRestorationTests
             Assert.True(tracker.TryReportSpokenEntrance(admitted));
         }
 
+        [Fact]
+        public void ReachedChamberStillReportsBloodDoorWhisperAndFinalConversationChanges()
+        {
+            var tracker = new SessionLifecycleTracker();
+            tracker.EnterRealm();
+            var chamber = new SpokenEntranceProgress(false, false, true);
+            Assert.True(tracker.TryReportSpokenEntrance(chamber));
+            foreach (var (blood, whisper, elsa) in new[] { (1, 0, 0), (2, 1, 0), (2, 2, 1), (2, 2, 2) })
+            {
+                var progress = SpokenEntranceProgress.FromEvents(false, 0, false, 0, blood, whisper, elsa);
+                Assert.True(progress.CanEnter);
+                Assert.True(tracker.TryReportSpokenEntrance(progress));
+                Assert.False(tracker.TryReportSpokenEntrance(progress));
+                foreach (var step in new[] { QuestGateEvaluator.Step011Unlock1stTrial, QuestGateEvaluator.Step012Unlock2ndTrial })
+                    Assert.Equal(elsa == 2, QuestGateEvaluator.IsCompletedStepEnabled(step, Story.Cooperative, progress.IntroComplete));
+            }
+        }
+
         [Theory]
         [InlineData(3131458977587129349L, 2, true, false, true, true)]
         [InlineData(3131458977587129349L, 2, false, false, true, false)]
@@ -255,6 +273,144 @@ namespace CrucibleRestorationTests
                 UnlockAtriumAccess = false,
             }));
             Assert.False(EchoTrialPolicy.ShouldInstallAllRoadsLeadConditionHook(null));
+        }
+
+        [Fact]
+        public void StoryBootstrapOverridesAllowZeroPlayerRealmLoadsWithoutRelaxingGlobalPolicy()
+        {
+            var cfg = Story;
+
+            var offlineZero = SessionSafetySnapshot.FromFrame(offline: true, active: 0, connected: 0, matchmaking: false, instanced: false);
+            var globalOfflineZero = EchoTrialPolicy.EvaluateGameplayOverrides(offlineZero, cfg);
+            Assert.False(globalOfflineZero.Allowed);
+            Assert.Equal("waiting-for-session", globalOfflineZero.Reason);
+
+            var bootOfflineZero = EchoTrialPolicy.EvaluateStoryBootstrapOverrides(offlineZero, cfg);
+            Assert.True(bootOfflineZero.Allowed);
+            Assert.False(bootOfflineZero.IsCoop);
+            Assert.Equal("story-bootstrap-offline", bootOfflineZero.Reason);
+
+            var onlineZero = SessionSafetySnapshot.FromFrame(offline: false, active: 0, connected: 0, matchmaking: false, instanced: false);
+            var globalOnlineZero = EchoTrialPolicy.EvaluateGameplayOverrides(onlineZero, cfg);
+            Assert.False(globalOnlineZero.Allowed);
+            Assert.Equal("waiting-for-session", globalOnlineZero.Reason);
+
+            var bootOnlineZero = EchoTrialPolicy.EvaluateStoryBootstrapOverrides(onlineZero, cfg);
+            Assert.True(bootOnlineZero.Allowed);
+            Assert.True(bootOnlineZero.IsCoop);
+            Assert.Same(cfg.Cooperative, bootOnlineZero.Config);
+            Assert.Equal("story-bootstrap-multiplayer", bootOnlineZero.Reason);
+
+            var soloPrivateOnlineZero = new SessionSafetySnapshot(
+                InActiveRealm: true,
+                SessionConnectivityMode.OnlineCoopOrPrivate,
+                ActiveConnectedPlayers: 0,
+                IsPrivateRealm: true,
+                IsMatchmaking: false,
+                IsInstancedRealm: false);
+            var bootSoloPrivate = EchoTrialPolicy.EvaluateStoryBootstrapOverrides(soloPrivateOnlineZero, cfg);
+            Assert.True(bootSoloPrivate.Allowed);
+            Assert.False(bootSoloPrivate.IsCoop);
+            Assert.Equal("story-bootstrap-solo-private-online", bootSoloPrivate.Reason);
+        }
+
+        [Fact]
+        public void StoryBootstrapOverridesRejectUnsafeOrDisabledSessions()
+        {
+            var cfg = Story;
+            var onlineZero = SessionSafetySnapshot.FromFrame(offline: false, active: 0, connected: 0, matchmaking: false, instanced: false);
+            var offlineZero = SessionSafetySnapshot.FromFrame(offline: true, active: 0, connected: 0, matchmaking: false, instanced: false);
+
+            Assert.Equal("missing-config", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(offlineZero, null).Reason);
+            Assert.Equal("not-in-realm", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                new SessionSafetySnapshot(false, SessionConnectivityMode.OfflineSingleplayer, 0), cfg).Reason);
+            Assert.Equal("instanced-realm-skipped", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                SessionSafetySnapshot.FromFrame(true, 0, 0, false, instanced: true), cfg).Reason);
+            Assert.Equal("waiting-for-session", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                SessionSafetySnapshot.FromFrame(null, 0, 0, false, false), cfg).Reason);
+            Assert.Equal("waiting-for-session", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                new SessionSafetySnapshot(true, SessionConnectivityMode.OfflineSingleplayer, -1), cfg).Reason);
+            Assert.Equal("matchmaking-skipped", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                SessionSafetySnapshot.FromFrame(false, 0, 0, matchmaking: true, false), cfg).Reason);
+
+            Assert.Equal("multiplayer-safe-gated", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                onlineZero, new EchoTrialConfig { AllowMultiplayer = false }).Reason);
+            Assert.Equal("coop-requires-trial1-and-legacy-pool", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                onlineZero, new EchoTrialConfig { AllowMultiplayer = true, UnlockTrial1 = false }).Reason);
+            Assert.Equal("coop-requires-trial1-and-legacy-pool", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(
+                onlineZero, new EchoTrialConfig { AllowMultiplayer = true, DisableContentInstancing = false }).Reason);
+
+            var noStory = new EchoTrialConfig { UnlockAtriumAccess = false };
+            Assert.Equal("story-entrance-disabled", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(offlineZero, noStory).Reason);
+            Assert.Equal("story-entrance-disabled", EchoTrialPolicy.EvaluateStoryBootstrapOverrides(onlineZero, noStory).Reason);
+        }
+
+        [Theory]
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false, true)]
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, false, true, 1L, false, true)]
+        [InlineData(QuestGateEvaluator.ElsaAtWhisper, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false, true)]
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, true, false)]   // active dialogue protected
+        [InlineData(QuestGateEvaluator.ElsaAtWhisper, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, true, false)] // active dialogue protected
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false, false)]  // never despawn market Elsa
+        [InlineData(-48455789L, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false, false)]                     // pre-inquisition Elsa untouched
+        [InlineData(QuestGateEvaluator.ElsaPatrol, 999L, true, false, true, 0L, false, false)]                              // wrong NpcData GUID
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, false, true, 2L, false, false)]  // Step010 complete
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, false, false, 0L, false, false)] // Sacrament incomplete
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, true, true, 0L, false, false)]   // AllRoadsLead registered
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, false, false, true, 0L, false, false)] // story gate disallowed
+        public void ElsaDespawnProximityBypassCoversOnlyNonInteractingPatrolAndWhisperInActiveWindow(
+            long npcGuid, long npcDataGuid, bool storyAllowed, bool allRoadsRegistered,
+            bool sacramentComplete, long step010, bool interacting, bool expected)
+        {
+            Assert.Equal(expected, QuestGateEvaluator.ShouldBypassElsaDespawnProximity(
+                npcGuid, npcDataGuid, storyAllowed, allRoadsRegistered, sacramentComplete, step010, interacting));
+        }
+
+        [Theory]
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, true)]
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, true, false, true, 1L, true)]
+        [InlineData(QuestGateEvaluator.ElsaPatrol, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false)]
+        [InlineData(QuestGateEvaluator.ElsaAtWhisper, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false)]
+        [InlineData(-48455789L, QuestGateEvaluator.ElsaSacrament, true, false, true, 0L, false)]
+        [InlineData(QuestGateEvaluator.ElsaMarket, 999L, true, false, true, 0L, false)]
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, true, false, true, 2L, false)]
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, true, false, false, 0L, false)]
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, true, true, true, 0L, false)]
+        [InlineData(QuestGateEvaluator.ElsaMarket, QuestGateEvaluator.ElsaSacrament, false, false, true, 0L, false)]
+        public void ElsaSpawnProximityBypassCoversOnlyMarketElsaInActiveWindow(
+            long npcGuid, long npcDataGuid, bool storyAllowed, bool allRoadsRegistered,
+            bool sacramentComplete, long step010, bool expected)
+        {
+            Assert.Equal(expected, QuestGateEvaluator.ShouldBypassElsaSpawnProximity(
+                npcGuid, npcDataGuid, storyAllowed, allRoadsRegistered, sacramentComplete, step010));
+        }
+
+        [Fact]
+        public void ElsaDiagnosticReportsDeduplicatePerTransitionAndResetOnMenuExit()
+        {
+            var tracker = new SessionLifecycleTracker();
+            tracker.EnterRealm();
+
+            Assert.True(tracker.TryReportElsaBootstrap(QuestGateEvaluator.ElsaPatrol, true));
+            Assert.False(tracker.TryReportElsaBootstrap(QuestGateEvaluator.ElsaPatrol, true));
+            Assert.True(tracker.TryReportElsaBootstrap(QuestGateEvaluator.ElsaMarket, true));
+
+            Assert.True(tracker.TryReportElsaProximity(QuestGateEvaluator.ElsaPatrol, bypassed: false, reasonCode: 1));
+            Assert.False(tracker.TryReportElsaProximity(QuestGateEvaluator.ElsaPatrol, bypassed: false, reasonCode: 1));
+            Assert.True(tracker.TryReportElsaProximity(QuestGateEvaluator.ElsaPatrol, bypassed: false, reasonCode: 2));
+            Assert.True(tracker.TryReportElsaProximity(QuestGateEvaluator.ElsaPatrol, bypassed: true, reasonCode: 0));
+            Assert.False(tracker.TryReportElsaProximity(QuestGateEvaluator.ElsaPatrol, bypassed: true, reasonCode: 0));
+
+            var before = SpokenEntranceProgress.FromEvents(false, 0, false, 0, step010: 0, sacramentComplete: true, firstFootingComplete: false);
+            var afterFirstFooting = SpokenEntranceProgress.FromEvents(false, 0, false, 0, step010: 0, sacramentComplete: true, firstFootingComplete: true);
+            Assert.True(tracker.TryReportSpokenEntrance(before));
+            Assert.False(tracker.TryReportSpokenEntrance(before));
+            Assert.True(tracker.TryReportSpokenEntrance(afterFirstFooting));
+
+            tracker.ExitToMenu();
+            tracker.EnterRealm();
+            Assert.True(tracker.TryReportElsaBootstrap(QuestGateEvaluator.ElsaPatrol, true));
+            Assert.True(tracker.TryReportElsaProximity(QuestGateEvaluator.ElsaPatrol, bypassed: true, reasonCode: 0));
         }
     }
 }

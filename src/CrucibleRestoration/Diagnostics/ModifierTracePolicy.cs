@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace CrucibleRestoration.Diagnostics
@@ -9,8 +10,18 @@ namespace CrucibleRestoration.Diagnostics
     // Instance lifetime is one trial. No frame, wrapper or native pointer may be retained here.
     internal sealed class ModifierTracePolicy
     {
-        internal const int Capacity = 81;
-        internal const int Near = 72;
+        internal const int DefaultCapacity = ModifierCapPolicy.VanillaCap;
+        internal const int NearMargin = 9;
+
+        internal int Capacity { get; }
+        internal int Near { get; }
+
+        internal ModifierTracePolicy(int capacity = DefaultCapacity)
+        {
+            Capacity = Math.Clamp(capacity, ModifierCapPolicy.VanillaCap, ModifierCapPolicy.MaxSafeCap);
+            Near = Capacity - NearMargin;
+        }
+
         private readonly object _gate = new();
         private readonly Dictionary<long, ModifierView> _views = new();
         private readonly Dictionary<(long, bool, int), long> _dumps = new();
@@ -32,7 +43,8 @@ namespace CrucibleRestoration.Diagnostics
         private long _window;
         private int _lines, _lost;
 
-        internal static bool IsRejected(int count, bool failed) => failed && count == Capacity;
+        internal static bool IsRejected(int count, bool failed, int capacity = DefaultCapacity) =>
+            failed && count == capacity;
 
         internal TraceDecision View(long target, ModifierView state)
         {
@@ -52,7 +64,7 @@ namespace CrucibleRestoration.Diagnostics
         internal TraceDecision Add(long now, long target, int count, bool failed, long data, bool verified,
             long item = 0, long source = 0)
         {
-            bool reject = IsRejected(count, failed);
+            bool reject = IsRejected(count, failed, Capacity);
             if (count < Near || count > Capacity || (failed && !reject)) return default;
             lock (_gate)
             {

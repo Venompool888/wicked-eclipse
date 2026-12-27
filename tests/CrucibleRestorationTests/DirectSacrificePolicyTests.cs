@@ -41,6 +41,27 @@ namespace CrucibleRestorationTests
         }
 
         [Fact]
+        public void AltarDiagnosticsDistinguishNativeRefusalFromPendingOfferingsPerStatueAndRealm()
+        {
+            var tracker = new SessionLifecycleTracker();
+            tracker.EnterRealm();
+            Assert.True(tracker.TryReportAltarCheck(17, false, null, false, hero: 1));
+            Assert.False(tracker.TryReportAltarCheck(17, false, null, false, hero: 1));
+            Assert.True(tracker.TryReportAltarCheck(18, false, null, false, hero: 1));
+            Assert.True(tracker.TryReportAltarCheck(17, true, null, false, hero: 1));
+            Assert.True(tracker.TryReportAltarCheck(17, true, 0, false, hero: 1));
+            Assert.True(tracker.TryReportAltarCheck(17, true, 0, true, hero: 1));
+            Assert.True(tracker.TryReportAltarCheck(17, true, 123, false, hero: 1));
+            Assert.True(tracker.TryReportAltarCheck(17, true, null, false, hero: 2));
+            Assert.False(tracker.TryReportAltarCheck(17, true, 123, false, hero: 1));
+            Assert.False(tracker.TryReportAltarCheck(17, true, null, false, hero: 2));
+            Assert.True(tracker.TryReportAltarCheck(17, true, 0, false, hero: 1));
+            tracker.ExitToMenu();
+            tracker.EnterRealm();
+            Assert.True(tracker.TryReportAltarCheck(17, true, 0, false, hero: 1));
+        }
+
+        [Fact]
         public void BaselineOfferingIsCommonTierLevelOne()
         {
             Assert.Equal(EchoTrialPolicy.CrucibleOfferingCommonGuid, DirectSacrificePolicy.BaselineOfferingGuid);

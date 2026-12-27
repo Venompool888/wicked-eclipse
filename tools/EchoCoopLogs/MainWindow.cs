@@ -29,9 +29,9 @@ namespace CrucibleRestoration.Diagnostics
         private bool _busy;
 
         private const string Welcome = "还没有本机试炼记录\r\n\r\n" +
-            "1    双方安装同一构建的回声试炼，使用同一套联机配置。\r\n\r\n" +
-            "2    启动前在 [CrucibleRestoration] 下开启 AllowMultiplayer 和 CoopDiagnostics。\r\n" +
-            "      保持 UnlockTrial1 和 DisableContentInstancing 开启。第二试炼还需开启 UnlockTrial2。\r\n\r\n" +
+            "1    双方核对试炼启动日志中的 Build 行，确保构建相同。\r\n\r\n" +
+            "2    1.0.0 起联机和前两项试炼已内置开启，修改 cfg 无效。\r\n" +
+            "      发布版不生成单独的采集文件，请用“打开记录”选择加载器日志。\r\n\r\n" +
             "3    一起复现后再打开本工具。闪退后请尽量在重启游戏前导出。\r\n" +
             "      双方各导出一份，只需分享生成的 .echo.txt 文件。\r\n\r\n" +
             "已经有旧版记录时，点“读取引擎日志”查看本机 OpenBeta 保存和断线信息。\r\n" +

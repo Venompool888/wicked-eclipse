@@ -7,7 +7,7 @@ namespace CrucibleRestorationTests
     public sealed class BuiltInReleaseConfigTests
     {
         private const string ExpectedReleaseParityFlags =
-            "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1";
+            "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1 modCap=4096";
 
         [Fact]
         public void DefaultAndNormalizedMatchExactV1ReleasePreset()
@@ -44,6 +44,8 @@ namespace CrucibleRestorationTests
                 Assert.True(cfg.KeepEchoBoons);
                 Assert.True(cfg.ReduceTrialEnemyStats);
                 Assert.True(cfg.CoalesceModifierOverflow);
+                Assert.Equal(4096, cfg.HeroModifierCap);
+                Assert.Equal(ModifierCapPolicy.DefaultRaisedCap, cfg.HeroModifierCap);
 
                 Assert.Equal(5, cfg.CircuitBreakerMaxErrors);
                 Assert.Equal(2000, cfg.LogRateLimitMs);
@@ -89,6 +91,7 @@ namespace CrucibleRestorationTests
             Assert.True(coop.KeepEchoBoons);
             Assert.False(coop.ReduceTrialEnemyStats);
             Assert.True(coop.CoalesceModifierOverflow);
+            Assert.Equal(ModifierCapPolicy.DefaultRaisedCap, coop.HeroModifierCap);
 
             Assert.Equal(5, coop.CircuitBreakerMaxErrors);
             Assert.Equal(2000, coop.LogRateLimitMs);

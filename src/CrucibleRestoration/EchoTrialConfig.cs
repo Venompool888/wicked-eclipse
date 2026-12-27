@@ -1,4 +1,5 @@
 using System;
+using CrucibleRestoration.Diagnostics;
 
 namespace CrucibleRestoration
 {
@@ -38,6 +39,7 @@ namespace CrucibleRestoration
         public bool KeepEchoBoons { get; init; } = true;
         public bool ReduceTrialEnemyStats { get; init; } = true;
         public bool CoalesceModifierOverflow { get; init; } = true;
+        public int HeroModifierCap { get; init; } = ModifierCapPolicy.DefaultRaisedCap;
         public int CircuitBreakerMaxErrors { get; init; } = DefaultCircuitBreakerMaxErrors;
         public int LogRateLimitMs { get; init; } = DefaultLogRateLimitMs;
         public bool DiagnosticLogging { get; init; } = false;
@@ -67,6 +69,7 @@ namespace CrucibleRestoration
                 // same DLL. Never let a local difficulty setting change shared NPCs.
                 ReduceTrialEnemyStats = false,
                 CoalesceModifierOverflow = CoalesceModifierOverflow,
+                HeroModifierCap = HeroModifierCap,
                 DisableContentInstancing = DisableContentInstancing,
                 UnlockTrial1 = UnlockTrial1,
                 UnlockTrial2 = UnlockTrial2,
@@ -90,6 +93,7 @@ namespace CrucibleRestoration
             int maxErrors = Math.Clamp(CircuitBreakerMaxErrors, 1, 100);
             int rateLimitMs = Math.Clamp(LogRateLimitMs, 0, 60_000);
             int restockQty = Math.Clamp(OfferingRestockQuantity, 1, 99);
+            int heroModifierCap = ModifierCapPolicy.NormalizeCap(HeroModifierCap);
             return new EchoTrialConfig
             {
                 DisableContentInstancing = DisableContentInstancing,
@@ -112,6 +116,7 @@ namespace CrucibleRestoration
                 KeepEchoBoons = KeepEchoBoons,
                 ReduceTrialEnemyStats = ReduceTrialEnemyStats,
                 CoalesceModifierOverflow = CoalesceModifierOverflow,
+                HeroModifierCap = heroModifierCap,
                 CircuitBreakerMaxErrors = maxErrors,
                 LogRateLimitMs = rateLimitMs,
                 DiagnosticLogging = DiagnosticLogging,
@@ -132,7 +137,7 @@ namespace CrucibleRestoration
                    (StoryEntrance ? "storyEntrance=True, " : "") +
                    (DirectAltarBloodSacrifice ? "directSacrifice=True, " : "") +
                    $"offlineReduceTrialEnemyStats={ReduceTrialEnemyStats}, " +
-                   $"coalesceModifierOverflow={CoalesceModifierOverflow}, coopDiagnostics={CoopDiagnostics}, maxHookErrors={CircuitBreakerMaxErrors}";
+                   $"coalesceModifierOverflow={CoalesceModifierOverflow}, heroModifierCap={HeroModifierCap}, coopDiagnostics={CoopDiagnostics}, maxHookErrors={CircuitBreakerMaxErrors}";
         }
     }
 }

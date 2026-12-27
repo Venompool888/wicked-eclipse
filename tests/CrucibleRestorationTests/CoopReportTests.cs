@@ -22,6 +22,93 @@ namespace CrucibleRestorationTests
 
         private const string Reentry = "[coop-reentry] frame=403 hero=4 index=7 decision=Return";
         private const string ReentryRules = Rules + " food=True noPenalties=True reentry=True";
+        private const string Runtime = "[coop-runtime] requested=4096 active=4096 recovery=True entrance=True";
+        private const string Partial = "[hooks] Partial installation: check [coop-runtime] before joining a shared realm.";
+
+        [Fact]
+        public void RuntimeRoundTripsBetweenMelonAndCaptureWithoutChangingFrameComparison()
+        {
+            string raw = Melon +
+                "[00:00:00.301] [Crucible_Restoration] " + Runtime + "\n" +
+                "[00:00:00.302] [Crucible_Restoration] [hooks] All OpenBeta CrucibleRestoration Harmony + NativeHook detours installed cleanly.\n";
+            var melon = CoopReport.FromMelon(new StringReader(raw));
+            Assert.Equal(Runtime, melon.Find("[coop-runtime]"));
+            var exported = CoopReport.Read(new StringReader(melon.Export()));
+            var baseline = Log(Runtime, Offer, Paid);
+            var pair = CoopComparison.Compare(baseline, exported);
+            Assert.Equal(2, pair.Matched);
+            Assert.Equal(0, pair.Different);
+            Assert.Contains("运行状态一致且就绪", pair.Describe());
+            Assert.Contains("实际 4096", melon.Summary());
+            var lower = Log(Runtime.Replace("4096", "144"), Offer, Paid);
+            Assert.Contains("运行状态不同", CoopComparison.Compare(baseline, lower).Describe());
+        }
+
+        [Theory]
+        [InlineData("active=4096", "active=81", "实际 81")]
+        [InlineData("active=4096", "active=unknown", "实际未知")]
+        [InlineData("recovery=True", "recovery=False", "退出恢复未就绪")]
+        [InlineData("entrance=True", "entrance=False", "入口未就绪")]
+        public void MatchingConfigurationCannotHideIncompleteRuntime(string from, string to, string reason)
+        {
+            var unhealthy = Log(Runtime.Replace(from, to));
+            Assert.Contains(reason, unhealthy.Summary());
+            var mismatch = CoopComparison.Compare(Log(Runtime), unhealthy).Describe();
+            Assert.Contains("运行状态不同", mismatch);
+            Assert.Contains(reason, mismatch);
+            var both = CoopComparison.Compare(unhealthy, unhealthy).Describe();
+            Assert.DoesNotContain("运行状态一致", both);
+            Assert.Contains("未就绪", both);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("[WARNING] ")]
+        public void PartialInstallIsPreservedEvenIfRuntimeLooksHealthy(string severity)
+        {
+            var report = CoopReport.FromMelon(new StringReader(Melon +
+                "[00:00:00.303] [Crucible_Restoration] " + Runtime + "\n" +
+                "[00:00:00.304] " + severity + "[Crucible_Restoration] " + Partial + "\n"));
+            Assert.Equal("[hooks] installed=Partial", report.Find("[hooks]"));
+            Assert.Contains("部分安装", report.Summary());
+            var peer = CoopReport.Read(new StringReader(report.Export()));
+            Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(Log(Runtime), peer).Describe());
+        }
+
+        [Fact]
+        public void MissingOrContradictoryStatusCannotCertifyAHealthyPeer()
+        {
+            var good = Log(Runtime);
+            Assert.Contains("缺少运行状态", Log().Summary());
+            Assert.Contains("挂钩成功记录", CoopReport.FromMelon(new StringReader(Melon +
+                "[00:00:00.303] [Crucible_Restoration] " + Runtime + "\n")).Summary());
+            var conflicting = Log(Runtime, Runtime.Replace("active=4096", "active=81"));
+            Assert.Contains("矛盾", conflicting.Summary());
+            Assert.Contains("矛盾", Log(Runtime, "[hooks] installed=False").Summary());
+            foreach (var peer in new[] { conflicting, Log(), Log(Runtime, "[hooks] installed=Partial") })
+                Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(good, peer).Describe());
+        }
+
+        [Fact]
+        public void InvalidRuntimeCannotExposeArbitraryTextOrMasqueradeAsAValidCap()
+        {
+            var report = CoopReport.FromMelon(new StringReader(Melon +
+                "[00:00:00.303] [Crucible_Restoration] " + Runtime + " player=sensitive\n" +
+                "[00:00:00.304] [Other] " + Runtime + "\n"));
+            Assert.Empty(report.Find("[coop-runtime]"));
+            Assert.DoesNotContain("sensitive", report.Export());
+            Assert.Contains("缺少运行状态", report.Summary());
+        }
+
+        [Fact]
+        public void TruncatedHookAnnouncementIsNotSuccessfulInstallation()
+        {
+            var report = CoopReport.FromMelon(new StringReader(Melon +
+                "[00:00:00.303] [Crucible_Restoration] " + Runtime + "\n" +
+                "[00:00:00.304] [Crucible_Restoration] [hooks] All OpenBeta CrucibleRestoration\n"));
+            Assert.Empty(report.Find("[hooks]"));
+            Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(Log(Runtime), report).Describe());
+        }
 
         [Fact]
         public void MelonAndRecordedRulesAgreeOnStoryEntranceAndDistinguishShortcutPeers()

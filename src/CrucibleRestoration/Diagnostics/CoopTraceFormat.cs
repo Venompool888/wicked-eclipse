@@ -30,6 +30,8 @@ namespace CrucibleRestoration.Diagnostics
         private const string Players = @"[0-9]{1,2}";
         private const string Asset = @"-?[0-9]{1,19}";
         private const string Bool = @"(?:True|False)";
+        // Canonical decimal 81..4096. The standalone reader has no game or policy references.
+        private const string ModifierCap = @"(?:8[1-9]|9[0-9]|[1-9][0-9]{2}|[1-3][0-9]{3}|40[0-8][0-9]|409[0-6])";
         private const string Phase = @"(?:Locked|Generating|Open|Resetting|Finished|-?[0-9]{1,10})";
         private const string Version = @"[0-9]{1,4}(?:\.[0-9]{1,5}){1,3}";
         private const string OptionalVersion = "(?:" + Version + "|none|unknown)";
@@ -77,6 +79,7 @@ namespace CrucibleRestoration.Diagnostics
             add("[rules]", " multiplayer=" + Bool + " trial=" + Bool + " legacy=" + Bool + " atrium=" + Bool + " blood=" + Bool + " shop=" + Bool +
                 "(?: food=" + Bool + "(?: noPenalties=" + Bool + "(?: reentry=" + Bool + AdditionalRulesPattern(" ") + "(?: trial2=" + Bool + ")?)?)?)?");
             add("[addons]", " interop=" + OptionalVersion + " barge=" + OptionalVersion + " others=(?:" + N + "|unknown)");
+            add("[coop-runtime]", " requested=" + ModifierCap + " active=(?:" + ModifierCap + "|unknown) recovery=" + Bool + " entrance=" + Bool);
             add("[session-frame]", " epoch=" + N + " frame=" + N + " isOffline=" + Bool + " activePlayers=" + Players +
                 " connectedPlayers=" + Players + " isInstanced=" + Bool + " isMatchmaking=" + Bool + " allowed=" + Bool + " reason=" + Reason);
             add("[coop-offer]", " " + Hero + "(?: players=" + Players + "/" + Players + " phase=" + Phase + " pending=" + Asset +
@@ -101,7 +104,7 @@ namespace CrucibleRestoration.Diagnostics
             add("[pulse]", " frame=-?" + N + " active=" + Players + " connected=" + Players);
             add("[gap]", " ms=" + N);
             add("[legacy-roster]", " active=" + Players + " connected=" + Players + " allowed=" + Bool);
-            add("[hooks]", " installed=" + Bool);
+            add("[hooks]", " installed=(?:True|False|Partial)");
             add("[fault]", " site=(?:offer|generated|trigger|pool|atrium|quest|other|view|session|stream)");
             add("[lost]", " count=" + N);
             add("[engine]", " status=(?:verified|unavailable|truncated)");

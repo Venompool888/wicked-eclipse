@@ -68,160 +68,114 @@ namespace CrucibleRestoration
     /// </summary>
     internal static unsafe class StreamingPayloadBridge
     {
-        private static bool _initialized;
-        private static bool _verified;
-        private static string _failureReason = "Not initialized.";
-        private static IntPtr _getContentMaskMethod;
-        private static IntPtr _getDesiredActivityStateMethod;
-        private static IntPtr _setDesiredActivityStateMethod;
-        private static IntPtr _getDesiredDirectorsStateMethod;
-        private static IntPtr _getDesiredQuestStateMethod;
-        private static IntPtr _setDesiredDirectorsStateMethod;
-        private static IntPtr _getDesiredAmbienceStateMethod;
-        private static IntPtr _setDesiredAmbienceStateMethod;
+        // Publish a complete table once. No frame may see a partially validated
+        // pointer or offset, even while another caller is preparing the hooks.
+        private static readonly Lazy<PayloadMethods> Core = new(LoadPayloadMethods);
+        private static readonly Lazy<EntranceBindings> Entrance = new(() => new EntranceBindings());
+        private static readonly Lazy<IntPtr> SetDirector = new(() => RequireMethod(
+            "NativeMethodInfoPtr_SetDesiredDirectorsState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0"));
 
-        private const int NativeStreamingNodeStateStride = 192;
-        private static bool _nodeStateInitialized;
-        private static bool _nodeStateVerified;
-        private static string _nodeStateFailureReason = "Not initialized.";
-        private static int _nodeStateStride;
-        private static int _offStatus;
-        private static int _offTransitionStatus;
-        private static int _offHasPendingForcedReintegration;
-        private static int _offIntegratedNuggetGuid;
-        private static int _offNuggetRefreshState;
-        private static int _offPendingIntegration;
-        private static int _offPendingDeIntegration;
-        private static int _offPendingReintegration;
-        private static int _offScheduledReintegration;
-
-        internal static bool EnsureInitialized(out string error)
+        private sealed class PayloadMethods
         {
-            if (_initialized)
+            internal readonly IntPtr GetContentMask = RequireMethod(
+                "NativeMethodInfoPtr_GetContentMask_Public_Static_Nullable_1_UInt64_Frame_AssetGuid_AssetGuid_0");
+            internal readonly IntPtr GetDesiredDirectorsState = RequireMethod(
+                "NativeMethodInfoPtr_GetDesiredDirectorsState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
+        }
+
+        private sealed class EntranceBindings
+        {
+            internal readonly IntPtr GetDesiredActivityState;
+            internal readonly IntPtr SetDesiredActivityState;
+            internal readonly IntPtr GetDesiredQuestState;
+            internal readonly IntPtr GetDesiredAmbienceState;
+            internal readonly IntPtr SetDesiredAmbienceState;
+            internal readonly StreamingNodeLayout Layout;
+
+            internal EntranceBindings()
             {
-                error = _verified ? string.Empty : _failureReason;
-                return _verified;
-            }
-
-            _initialized = true;
-            try
-            {
-                if (sizeof(AssetGuid) != 8 ||
-                    sizeof(StreamingPayloadValue) != 24 ||
-                    sizeof(StreamingPayloadArgument) != 32)
-                {
-                    throw new InvalidOperationException("Streaming payload managed ABI size mismatch.");
-                }
-
-                RuntimeHelpers.RunClassConstructor(typeof(BasePayload).TypeHandle);
-                RuntimeHelpers.RunClassConstructor(typeof(Il2CppSystem.Nullable<BasePayload>).TypeHandle);
-                RuntimeHelpers.RunClassConstructor(typeof(Il2CppSystem.Nullable<ulong>).TypeHandle);
-                RuntimeHelpers.RunClassConstructor(typeof(StreamingAPI).TypeHandle);
-
-                IntPtr basePayloadClass = Il2CppClassPointerStore<BasePayload>.NativeClassPtr;
-                if (basePayloadClass == IntPtr.Zero ||
-                    ValueSize(basePayloadClass) != 24 ||
-                    !HasBoxedFieldOffset(basePayloadClass, "ContentMask", 16) ||
-                    !HasBoxedFieldOffset(basePayloadClass, "AssetGuid", 32))
-                {
-                    throw new InvalidOperationException("Native BasePayload layout mismatch on OpenBeta.");
-                }
-
-                IntPtr nullablePayloadClass = Il2CppClassPointerStore<Il2CppSystem.Nullable<BasePayload>>.NativeClassPtr;
-                if (nullablePayloadClass == IntPtr.Zero ||
-                    ValueSize(nullablePayloadClass) != 32 ||
-                    !HasBoxedFieldOffset(nullablePayloadClass, "hasValue", 16) ||
-                    !HasBoxedFieldOffset(nullablePayloadClass, "value", 24))
-                {
-                    throw new InvalidOperationException("Native Nullable<BasePayload> layout mismatch on OpenBeta.");
-                }
-
-                _getContentMaskMethod = RequireMethod(
-                    "NativeMethodInfoPtr_GetContentMask_Public_Static_Nullable_1_UInt64_Frame_AssetGuid_AssetGuid_0");
-                _getDesiredActivityStateMethod = RequireMethod(
+                _ = Core.Value;
+                GetDesiredActivityState = RequireMethod(
                     "NativeMethodInfoPtr_GetDesiredActivityState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
-                _setDesiredActivityStateMethod = RequireMethod(
+                SetDesiredActivityState = RequireMethod(
                     "NativeMethodInfoPtr_SetDesiredActivityState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0");
+                GetDesiredQuestState = RequireMethod(
+                    "NativeMethodInfoPtr_GetDesiredQuestState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
+                GetDesiredAmbienceState = RequireMethod(
+                    "NativeMethodInfoPtr_GetDesiredAmbienceState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
+                SetDesiredAmbienceState = RequireMethod(
+                    "NativeMethodInfoPtr_SetDesiredAmbienceState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0");
 
-                _verified = true;
-                error = string.Empty;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _verified = false;
-                _failureReason = $"{ex.GetType().Name}: {ex.Message}";
-                error = _failureReason;
-                return false;
+                RuntimeHelpers.RunClassConstructor(typeof(StreamingNodeState).TypeHandle);
+                IntPtr klass = Il2CppClassPointerStore<StreamingNodeState>.NativeClassPtr;
+                Layout = new StreamingNodeLayout(klass == IntPtr.Zero ? -1 : ValueSize(klass),
+                    field => ReadUnboxedFieldOffset(klass, field));
             }
         }
 
-        // Only Boss Rush writes the director channel.
+        private static PayloadMethods LoadPayloadMethods()
+        {
+            if (sizeof(AssetGuid) != 8 ||
+                sizeof(StreamingPayloadValue) != 24 ||
+                sizeof(StreamingPayloadArgument) != 32)
+            {
+                throw new InvalidOperationException("Streaming payload managed ABI size mismatch.");
+            }
+
+            RuntimeHelpers.RunClassConstructor(typeof(BasePayload).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(Il2CppSystem.Nullable<BasePayload>).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(Il2CppSystem.Nullable<ulong>).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(StreamingAPI).TypeHandle);
+
+            IntPtr basePayloadClass = Il2CppClassPointerStore<BasePayload>.NativeClassPtr;
+            if (basePayloadClass == IntPtr.Zero ||
+                ValueSize(basePayloadClass) != 24 ||
+                !HasBoxedFieldOffset(basePayloadClass, "ContentMask", 16) ||
+                !HasBoxedFieldOffset(basePayloadClass, "AssetGuid", 32))
+            {
+                throw new InvalidOperationException("Native BasePayload layout mismatch on OpenBeta.");
+            }
+
+            IntPtr nullablePayloadClass = Il2CppClassPointerStore<Il2CppSystem.Nullable<BasePayload>>.NativeClassPtr;
+            if (nullablePayloadClass == IntPtr.Zero ||
+                ValueSize(nullablePayloadClass) != 32 ||
+                !HasBoxedFieldOffset(nullablePayloadClass, "hasValue", 16) ||
+                !HasBoxedFieldOffset(nullablePayloadClass, "value", 24))
+            {
+                throw new InvalidOperationException("Native Nullable<BasePayload> layout mismatch on OpenBeta.");
+            }
+            return new PayloadMethods();
+        }
+
         internal static void InitializeDirectors()
         {
-            if (!EnsureInitialized(out string error)) throw new InvalidOperationException(error);
-            _getDesiredDirectorsStateMethod = RequireMethod(
-                "NativeMethodInfoPtr_GetDesiredDirectorsState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
-            _setDesiredDirectorsStateMethod = RequireMethod(
-                "NativeMethodInfoPtr_SetDesiredDirectorsState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0");
+            _ = Core.Value;
+            _ = SetDirector.Value;
         }
 
-        internal static bool TryGetDesiredActivityState(Frame frame, RuntimeStreamingNode node, out StreamingPayloadValue value)
-        {
-            if (!EnsureInitialized(out string error))
-            {
-                throw new InvalidOperationException(error);
-            }
-            return TryReadPayload(_getDesiredActivityStateMethod, frame, node, out value);
-        }
+        internal static void InitializeEntrance() => _ = Entrance.Value;
 
-        // The generated QuestPayloadRequestBuffer is missing its inline array
-        // size. Do not index the request array with that managed stride.
+        internal static bool TryGetDesiredActivityState(Frame frame, RuntimeStreamingNode node, out StreamingPayloadValue value) =>
+            TryReadPayload(Entrance.Value.GetDesiredActivityState, frame, node, out value);
+
+        // The generated QuestPayloadRequestBuffer lacks its inline array size.
+        // Ask the native accessors instead of indexing it with a managed stride.
         internal static bool HasOtherEntranceRequest(Frame frame, RuntimeStreamingNode node)
         {
-            if (!EnsureInitialized(out string error))
-                throw new InvalidOperationException(error);
-            if (_getDesiredDirectorsStateMethod == IntPtr.Zero)
-                _getDesiredDirectorsStateMethod = RequireMethod(
-                    "NativeMethodInfoPtr_GetDesiredDirectorsState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
-            if (_getDesiredQuestStateMethod == IntPtr.Zero)
-                _getDesiredQuestStateMethod = RequireMethod(
-                    "NativeMethodInfoPtr_GetDesiredQuestState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
-            return TryReadPayload(_getDesiredDirectorsStateMethod, frame, node, out _) ||
-                   TryReadPayload(_getDesiredQuestStateMethod, frame, node, out _);
+            var entrance = Entrance.Value;
+            return TryReadPayload(Core.Value.GetDesiredDirectorsState, frame, node, out _) ||
+                   TryReadPayload(entrance.GetDesiredQuestState, frame, node, out _);
         }
 
-        internal static bool HasOtherAmbienceOverride(Frame frame, RuntimeStreamingNode node)
-        {
-            if (!EnsureInitialized(out string error))
-                throw new InvalidOperationException(error);
-            return HasOtherEntranceRequest(frame, node) ||
-                   TryReadPayload(_getDesiredActivityStateMethod, frame, node, out _);
-        }
+        internal static bool HasOtherAmbienceOverride(Frame frame, RuntimeStreamingNode node) =>
+            HasOtherEntranceRequest(frame, node) ||
+            TryReadPayload(Entrance.Value.GetDesiredActivityState, frame, node, out _);
 
-        private static void EnsureAmbienceMethods()
-        {
-            if (!EnsureInitialized(out string error))
-                throw new InvalidOperationException(error);
-            if (_getDesiredAmbienceStateMethod == IntPtr.Zero)
-                _getDesiredAmbienceStateMethod = RequireMethod(
-                    "NativeMethodInfoPtr_GetDesiredAmbienceState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
-            if (_setDesiredAmbienceStateMethod == IntPtr.Zero)
-                _setDesiredAmbienceStateMethod = RequireMethod(
-                    "NativeMethodInfoPtr_SetDesiredAmbienceState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0");
-        }
+        internal static bool TryGetDesiredAmbienceState(Frame frame, RuntimeStreamingNode node, out StreamingPayloadValue value) =>
+            TryReadPayload(Entrance.Value.GetDesiredAmbienceState, frame, node, out value);
 
-        internal static bool TryGetDesiredAmbienceState(Frame frame, RuntimeStreamingNode node, out StreamingPayloadValue value)
-        {
-            EnsureAmbienceMethods();
-            return TryReadPayload(_getDesiredAmbienceStateMethod, frame, node, out value);
-        }
-
-        internal static void SetDesiredAmbienceState(Frame frame, RuntimeStreamingNode node, long nuggetGuid, ulong mask)
-        {
-            EnsureAmbienceMethods();
-            WritePayload(_setDesiredAmbienceStateMethod, frame, node, StreamingPayloadArgument.Create(nuggetGuid, mask));
-        }
+        internal static void SetDesiredAmbienceState(Frame frame, RuntimeStreamingNode node, long nuggetGuid, ulong mask) =>
+            WritePayload(Entrance.Value.SetDesiredAmbienceState, frame, node, StreamingPayloadArgument.Create(nuggetGuid, mask));
 
         // Il2CppInterop emits Quantum.StreamingNodeState without Size=192 (managed sizeof is 186,
         // missing 6 bytes of tail padding). Never index m_values[i] via Il2CppStructArray<T>;
@@ -230,7 +184,7 @@ namespace CrucibleRestoration
         {
             snapshot = default;
             if (frame == null || node == null) return false;
-            EnsureNodeStateLayout();
+            var layout = Entrance.Value.Layout;
 
             int index = StreamingNodeStateAPI.IndexOf(node.StorageRef);
             var states = frame.m_sharedVerifiedData?.StreamingNodes?.m_values;
@@ -240,70 +194,27 @@ namespace CrucibleRestoration
             if (*(uint*)((byte*)arrayPtr + 0x18) != (uint)states.Length)
                 throw new InvalidOperationException("StreamingNodes native array length mismatch.");
 
-            byte* elem = (byte*)arrayPtr + 0x20 + (nuint)index * (nuint)_nodeStateStride;
+            byte* elem = (byte*)arrayPtr + 0x20 + (nuint)index * (nuint)layout.Stride;
             snapshot = new StreamingNodeStateSnapshot(
-                Status: (StreamingNodeStatus)(*(int*)(elem + _offStatus)),
-                TransitionStatus: (StreamingTransitionStatus)(*(int*)(elem + _offTransitionStatus)),
-                IntegratedNuggetGuid: *(long*)(elem + _offIntegratedNuggetGuid),
-                NuggetRefreshState: (NuggetRefreshState)(*(int*)(elem + _offNuggetRefreshState)),
-                PendingIntegration: *(elem + _offPendingIntegration) != 0,
-                PendingDeIntegration: *(elem + _offPendingDeIntegration) != 0,
-                PendingReintegration: *(elem + _offPendingReintegration) != 0,
-                ScheduledReintegration: *(elem + _offScheduledReintegration) != 0,
-                HasPendingForcedReintegrationRequest: *(elem + _offHasPendingForcedReintegration) != 0);
+                Status: (StreamingNodeStatus)(*(int*)(elem + layout.Status)),
+                TransitionStatus: (StreamingTransitionStatus)(*(int*)(elem + layout.TransitionStatus)),
+                IntegratedNuggetGuid: *(long*)(elem + layout.IntegratedNuggetGuid),
+                NuggetRefreshState: (NuggetRefreshState)(*(int*)(elem + layout.NuggetRefreshState)),
+                PendingIntegration: *(elem + layout.PendingIntegration) != 0,
+                PendingDeIntegration: *(elem + layout.PendingDeIntegration) != 0,
+                PendingReintegration: *(elem + layout.PendingReintegration) != 0,
+                ScheduledReintegration: *(elem + layout.ScheduledReintegration) != 0,
+                HasPendingForcedReintegrationRequest: *(elem + layout.HasPendingForcedReintegrationRequest) != 0);
             GC.KeepAlive(states);
             return true;
         }
 
-        private static void EnsureNodeStateLayout()
-        {
-            if (_nodeStateInitialized)
-            {
-                if (!_nodeStateVerified)
-                    throw new InvalidOperationException(_nodeStateFailureReason);
-                return;
-            }
-
-            _nodeStateInitialized = true;
-            try
-            {
-                RuntimeHelpers.RunClassConstructor(typeof(StreamingNodeState).TypeHandle);
-                IntPtr klass = Il2CppClassPointerStore<StreamingNodeState>.NativeClassPtr;
-                int stride = klass == IntPtr.Zero ? -1 : ValueSize(klass);
-                if (stride != NativeStreamingNodeStateStride)
-                    throw new InvalidOperationException($"Unexpected native StreamingNodeState stride: {stride}.");
-
-                _offStatus = RequireUnboxedFieldOffset(klass, "Status", 0);
-                _offTransitionStatus = RequireUnboxedFieldOffset(klass, "TransitionStatus", 4);
-                _offHasPendingForcedReintegration = RequireUnboxedFieldOffset(klass, "HasPendingForcedReintegrationRequest", 35);
-                _offIntegratedNuggetGuid = RequireUnboxedFieldOffset(klass, "IntegratedNuggetGuid", 48);
-                _offNuggetRefreshState = RequireUnboxedFieldOffset(klass, "NuggetRefreshState", 60);
-                _offPendingIntegration = RequireUnboxedFieldOffset(klass, "PendingIntegration", 65);
-                _offPendingDeIntegration = RequireUnboxedFieldOffset(klass, "PendingDeIntegration", 66);
-                _offPendingReintegration = RequireUnboxedFieldOffset(klass, "PendingReintegration", 68);
-                _offScheduledReintegration = RequireUnboxedFieldOffset(klass, "ScheduledReintegration", 69);
-
-                _nodeStateStride = stride;
-                _nodeStateVerified = true;
-            }
-            catch (Exception ex)
-            {
-                _nodeStateVerified = false;
-                _nodeStateFailureReason = $"{ex.GetType().Name}: {ex.Message}";
-                throw;
-            }
-        }
-
-        private static int RequireUnboxedFieldOffset(IntPtr klass, string fieldName, int expectedUnboxedOffset)
+        private static int ReadUnboxedFieldOffset(IntPtr klass, string fieldName)
         {
             IntPtr field = IL2CPP.il2cpp_class_get_field_from_name(klass, fieldName);
             if (field == IntPtr.Zero)
                 throw new MissingFieldException(typeof(StreamingNodeState).FullName, fieldName);
-            int unboxed = checked((int)IL2CPP.il2cpp_field_get_offset(field) - 16);
-            if (unboxed != expectedUnboxedOffset)
-                throw new InvalidOperationException(
-                    $"Unexpected StreamingNodeState.{fieldName} unboxed offset: {unboxed} (expected {expectedUnboxedOffset}).");
-            return unboxed;
+            return checked((int)IL2CPP.il2cpp_field_get_offset(field) - 16);
         }
 
         private static bool TryReadPayload(IntPtr method, Frame frame, RuntimeStreamingNode node, out StreamingPayloadValue value)
@@ -332,17 +243,12 @@ namespace CrucibleRestoration
         internal static bool TryGetContentMask(Frame frame, AssetGuid streamingNodeId, AssetGuid contentSetId, out ulong mask)
         {
             mask = 0;
-            if (!EnsureInitialized(out string error))
-            {
-                throw new InvalidOperationException(error);
-            }
-
             void** args = stackalloc void*[3];
             args[0] = (void*)IL2CPP.Il2CppObjectBaseToPtrNotNull(frame);
             args[1] = &streamingNodeId;
             args[2] = &contentSetId;
 
-            IntPtr result = InvokeStatic(_getContentMaskMethod, args);
+            IntPtr result = InvokeStatic(Core.Value.GetContentMask, args);
             if (result == IntPtr.Zero) return false;
 
             var root = new Il2CppSystem.Object(result);
@@ -354,36 +260,30 @@ namespace CrucibleRestoration
 
         internal static void SetDesiredActivityState(Frame frame, RuntimeStreamingNode node, long nuggetGuid, ulong mask)
         {
-            if (!EnsureInitialized(out string error))
-            {
-                throw new InvalidOperationException(error);
-            }
-
-            WritePayload(_setDesiredActivityStateMethod, frame, node, StreamingPayloadArgument.Create(nuggetGuid, mask));
+            WritePayload(Entrance.Value.SetDesiredActivityState, frame, node, StreamingPayloadArgument.Create(nuggetGuid, mask));
         }
 
         internal static void SelectDirectorNugget(Frame frame, RuntimeStreamingNode bucket, long nuggetGuid, ulong mask)
         {
-            if (!frame.IsVerified || nuggetGuid == 0 || mask == 0 ||
-                _getDesiredDirectorsStateMethod == IntPtr.Zero || _setDesiredDirectorsStateMethod == IntPtr.Zero)
+            if (!frame.IsVerified || nuggetGuid == 0 || mask == 0)
                 throw new InvalidOperationException("Invalid director payload request.");
 
             bool Matches(StreamingPayloadValue value) =>
                 value.HasMask == 1 && value.Mask == mask && value.NuggetGuid == nuggetGuid;
 
-            bool present = TryReadPayload(_getDesiredDirectorsStateMethod, frame, bucket, out var prior);
+            bool present = TryReadPayload(Core.Value.GetDesiredDirectorsState, frame, bucket, out var prior);
             if (present && Matches(prior)) return;
             try
             {
-                WritePayload(_setDesiredDirectorsStateMethod, frame, bucket, StreamingPayloadArgument.Create(nuggetGuid, mask));
-                if (!TryReadPayload(_getDesiredDirectorsStateMethod, frame, bucket, out var actual) || !Matches(actual))
+                WritePayload(SetDirector.Value, frame, bucket, StreamingPayloadArgument.Create(nuggetGuid, mask));
+                if (!TryReadPayload(Core.Value.GetDesiredDirectorsState, frame, bucket, out var actual) || !Matches(actual))
                     throw new InvalidOperationException("Boss Rush director payload readback failed.");
             }
             catch
             {
                 // A native callback may fail after accepting the request. Preserve
                 // the prior optional mask, including a completely absent request.
-                WritePayload(_setDesiredDirectorsStateMethod, frame, bucket,
+                WritePayload(SetDirector.Value, frame, bucket,
                     present ? new StreamingPayloadArgument { HasValue = 1, Value = prior } : default);
                 throw;
             }
@@ -391,6 +291,8 @@ namespace CrucibleRestoration
 
         private static void WritePayload(IntPtr method, Frame frame, RuntimeStreamingNode node, StreamingPayloadArgument payload)
         {
+            if (frame == null || !frame.IsVerified)
+                throw new InvalidOperationException("Streaming payload writes require a verified frame.");
             void** args = stackalloc void*[3];
             args[0] = (void*)IL2CPP.Il2CppObjectBaseToPtrNotNull(frame);
             args[1] = (void*)IL2CPP.Il2CppObjectBaseToPtrNotNull(node);

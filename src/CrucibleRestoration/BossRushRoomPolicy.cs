@@ -7,6 +7,13 @@ namespace CrucibleRestoration
 
     internal static class BossRushRoomPolicy
     {
+        // All seven fights reuse the same physical arena. Only the character's
+        // own progress distinguishes consecutive visits, including after a clear.
+        internal static bool IsRescueRoom(int floor, int completed, long room, long chunk, long spawn, int requiredFloor = 0) =>
+            BossRushPolicy.BossNugget(floor) != 0 && completed == floor - 1 &&
+            (requiredFloor == 0 || floor == requiredFloor) &&
+            BossRushPolicy.ValidDestination(floor, room, chunk, spawn);
+
         // TeleportPlayersTo commits max(0, destination - 1) per participant.
         // During the call the group can still span two progress values. The
         // teleport argument owns that interval. Never break a tie by list order.

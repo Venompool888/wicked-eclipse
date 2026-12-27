@@ -7,6 +7,11 @@ namespace CrucibleRestoration
     {
         internal const long AllRoadsLead = 3131458977587129349L;
         internal const long Sacrament = 2344511009826408226L;
+        internal const long FirstFooting = 1654901699918090538L;
+        internal const long ElsaSacrament = 2028941591804566781L;
+        internal const long ElsaMarket = 2103180064L;
+        internal const long ElsaAtWhisper = -1417931535L;
+        internal const long ElsaPatrol = 155992186L;
         internal const long Step010TalkWithElsaAtMarket = 2701925613416510916L;
         internal const long Step020MeetElsaInAntechamber = 1161011678786717236L;
         internal const long Step030TalkToElsaInAntechamber = 813149623632863025L;
@@ -35,6 +40,44 @@ namespace CrucibleRestoration
             quest == AllRoadsLead && state == 2 && isElsa && !registered && sacramentComplete
                 ? new GateDecision(true, !invert, "ElsaMarket") : default;
 
+        internal static bool IsElsaMarketProximityWindow(
+            bool storyEntranceAllowed,
+            bool allRoadsRegistered,
+            bool sacramentComplete,
+            long step010State) =>
+            storyEntranceAllowed &&
+            !allRoadsRegistered &&
+            sacramentComplete &&
+            step010State != QuestStepStateCompleted;
+
+        // Allow patrolling/whisper Elsa to despawn even when a hero is within 25m,
+        // unless a hero is actively interacting/talking with her.
+        internal static bool ShouldBypassElsaDespawnProximity(
+            long npcInstanceGuid,
+            long npcDataGuid,
+            bool storyEntranceAllowed,
+            bool allRoadsRegistered,
+            bool sacramentComplete,
+            long step010State,
+            bool isInteracting) =>
+            npcDataGuid == ElsaSacrament &&
+            (npcInstanceGuid == ElsaPatrol || npcInstanceGuid == ElsaAtWhisper) &&
+            !isInteracting &&
+            IsElsaMarketProximityWindow(storyEntranceAllowed, allRoadsRegistered, sacramentComplete, step010State);
+
+        // Allow market Elsa (2103180064) to spawn immediately once patrolling Elsa
+        // despawns, even if a hero is already standing near the Sacrament market.
+        internal static bool ShouldBypassElsaSpawnProximity(
+            long npcInstanceGuid,
+            long npcDataGuid,
+            bool storyEntranceAllowed,
+            bool allRoadsRegistered,
+            bool sacramentComplete,
+            long step010State) =>
+            npcDataGuid == ElsaSacrament &&
+            npcInstanceGuid == ElsaMarket &&
+            IsElsaMarketProximityWindow(storyEntranceAllowed, allRoadsRegistered, sacramentComplete, step010State);
+
         // OpenBeta gates stonemasonsShop/{default, floorDestroyed} on the stripped
         // All Roads Lead quest via globalCrucibleStateBefore/AfterAllRoadsLead.
         // Match only those two AmbienceStateDefinitionData conditions when atrium
@@ -55,6 +98,14 @@ namespace CrucibleRestoration
             EchoTrialPolicy.ShouldUnlockAtriumAccess(config, overridesAllowed, progress)
                 ? new GateDecision(true, !invert, "MasonryFloor")
                 : default;
+
+        public static bool IsCrucibleStepGuid(long stepGuid) => stepGuid is
+            Step011Unlock1stTrial or
+            Step012Unlock2ndTrial or
+            Step013Unlock3rdTrial or
+            Step014Unlock4thTrial or
+            Step040MakeBloodOffering or
+            Step023UnlockShop;
 
         public static bool IsCompletedStepEnabled(long stepGuid, EchoTrialConfig config, bool introComplete = false) =>
             IsConfiguredUnlock(stepGuid, config) && (!config.StoryEntrance || introComplete);

@@ -1,8 +1,10 @@
 using System;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using CrucibleRestoration.Diagnostics;
+using Il2CppInterop.Common;
 using Il2CppMoon.TheLoop;
 using Il2CppQuantum;
 using MelonLoader.NativeUtils;
@@ -34,20 +36,34 @@ namespace CrucibleRestoration
         {
             try
             {
-                // 27653031: the full-list branch formats its message after the
-                // re-add check. Quantum's LogErrorStream.Log(string) is a short
-                // tail jump to this unique static method. Leave AddModifier alone.
+                // Quantum's LogErrorStream.Log(string) is a short tail jump into
+                // Moon.LogCommon.Error(string) (unique RVA, full .pdata body).
+                // Resolve via IL2CPP metadata reflection without pinning a build RVA.
                 if (!TryGetGameAssemblyRange(out ulong start, out ulong end))
                     throw new InvalidOperationException("assembly");
                 var owner = typeof(Il2CppMoon.LogCommon);
-                var address = ResolveNativeMethodPointer(owner,
-                    "NativeMethodInfoPtr_Error_Public_Static_Void_String_0", start, end);
-                if ((ulong)address.ToInt64() - start != 0x17D822C)
-                    throw new InvalidOperationException("entry");
+                RuntimeHelpers.RunClassConstructor(owner.TypeHandle);
+                MethodInfo target = owner.GetMethod(
+                    "Error",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(string) },
+                    null);
+                if (target == null || target.ReturnType != typeof(void) || target.ContainsGenericParameters)
+                    throw new MissingMethodException(owner.FullName, "Error");
+                FieldInfo methodInfoField = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(target);
+                if (methodInfoField?.GetValue(null) is not IntPtr methodInfoPtr || methodInfoPtr == IntPtr.Zero)
+                    throw new MissingFieldException(owner.FullName, "Error(string) MethodInfo");
+                IntPtr address = Marshal.ReadIntPtr(methodInfoPtr);
+                ulong addr = (ulong)address.ToInt64();
+                if (addr < start || addr >= end || (end - addr) < 16)
+                    throw new InvalidOperationException("entry-range");
+                if (!ModifierOverflowGuard.IsSafePatchPrologue(new ReadOnlySpan<byte>((void*)address, 16)))
+                    throw new InvalidOperationException("entry-prologue");
                 PatchRequired(harmony, owner, "Error", new[] { typeof(string) }, typeof(void),
                     prefix: nameof(PrefixModifierOverflowError));
                 _overflowGuard = new ModifierOverflowGuard();
-                _logBuffer.EnqueueInfo("[mod81] overflow guard ready trial=1 limit=81");
+                _logBuffer.EnqueueInfo($"[mod81] overflow guard ready trials=1,2 limit={ModifierCapPatch.LimitLabel} rva=0x{addr - start:X}");
             }
             catch (Exception ex)
             {
@@ -67,7 +83,7 @@ namespace CrucibleRestoration
         {
             int repeats = _overflowGuard?.Update(source, now) ?? 0;
             if (repeats > 0)
-                _logBuffer.EnqueueWarning($"[mod81] overflow repeats={repeats} limit=81 new modifiers ignored");
+                _logBuffer.EnqueueWarning($"[mod81] overflow repeats={repeats} limit={ModifierCapPatch.LimitLabel} new modifiers ignored");
         }
 
         private static void InstallModifierTrace()
@@ -75,12 +91,14 @@ namespace CrucibleRestoration
             try
             {
                 if (!ModifierSnapshot.Supported()) throw new InvalidOperationException("layout");
+                int activeCap = ModifierCapPatch.ActiveCap;
+                int near = activeCap - ModifierTracePolicy.NearMargin;
                 // The native detour forwards every modifier addition, including
                 // those outside the trial. Disabling just its logger is too late.
                 if (!_config.HookModifierAdds)
                 {
                     _modifierViewReady = true;
-                    _logBuffer.EnqueueInfo("[mod81] ready mode=view-only near=72 limit=81 local=true");
+                    _logBuffer.EnqueueInfo($"[mod81] ready mode=view-only near={near} limit={activeCap} local=true");
                     return;
                 }
                 if (!TryGetGameAssemblyRange(out ulong start, out ulong end))
@@ -99,7 +117,7 @@ namespace CrucibleRestoration
                     _addOriginal = _modifierHook.Trampoline ?? throw new InvalidOperationException("trampoline");
                 }
                 _modifierViewReady = true;
-                _logBuffer.EnqueueInfo("[mod81] ready build=27653031 near=72 limit=81 local=true");
+                _logBuffer.EnqueueInfo($"[mod81] ready build=27653031 near={near} limit={activeCap} local=true");
             }
             catch (Exception ex)
             {
@@ -175,8 +193,8 @@ namespace CrucibleRestoration
                 }
                 if (_trace == null)
                 {
-                    _trace = new ModifierTracePolicy();
-                    _logBuffer.EnqueueInfo($"[mod81] trial frame={frame.Number}");
+                    _trace = new ModifierTracePolicy(ModifierCapPatch.ActiveCap);
+                    _logBuffer.EnqueueInfo($"[mod81] trial frame={frame.Number} limit={_trace.Capacity}");
                 }
                 var policy = _trace;
                 if (policy == null) return;
@@ -190,7 +208,7 @@ namespace CrucibleRestoration
                     if (!TryReadHero(frame, hero, character, out var state)) continue;
                     bool inRun = InfiniteDungeonAPI.IsPlayerInActiveRun(frame, character);
                     int floor = inRun ? InfiniteDungeonAPI.GetFloorIndexForPosition(frame, character, state.Position, out _) : -1;
-                    if (!ModifierSnapshot.TryList(frame, hero, out var first, out int count)) continue;
+                    if (!ModifierSnapshot.TryList(frame, hero, out var first, out int count, policy.Capacity)) continue;
                     var decision = policy.View(unchecked((long)hero.Raw), new ModifierView(floor, state.Alive, inRun, count));
                     if (decision.Log)
                         ReportModifiers(decision, first, count, $"view frame={frame.Number} hero={hero.Index} version={hero.Version} floor={floor} alive={state.Alive} inRun={inRun}");
@@ -227,8 +245,8 @@ namespace CrucibleRestoration
             {
                 var frame = Il2CppInterop.Runtime.Runtime.Il2CppObjectPool.Get<Frame>(f);
                 var target = new EntityRef { Raw = unchecked((ulong)entity) };
-                if (!target.IsValid || !ModifierSnapshot.TryList(frame, target, out var first, out int count) ||
-                    count < ModifierTracePolicy.Near) return result;
+                if (!target.IsValid || !ModifierSnapshot.TryList(frame, target, out var first, out int count, policy.Capacity) ||
+                    count < policy.Near) return result;
                 bool failed = result == IntPtr.Zero;
                 bool verified = frame.IsVerified;
                 var origin = (ProxyGroup*)proxy;
@@ -255,7 +273,7 @@ namespace CrucibleRestoration
             int seq = Interlocked.Increment(ref _snapshotNumber);
             _logBuffer.EnqueueInfo($"[mod81] seq={seq} {header} count={count} dump={decision.Dump}");
             if (!decision.Dump || count == 0) return;
-            var entries = ModifierSnapshot.Describe(first, count).Split('|');
+            var entries = ModifierSnapshot.Describe(first, count, ModifierCapPatch.ActiveCap).Split('|');
             const int chunk = 10;
             for (int i = 0; i < entries.Length; i += chunk)
                 _logBuffer.EnqueueInfo($"[mod81] seq={seq} offset={i} " +

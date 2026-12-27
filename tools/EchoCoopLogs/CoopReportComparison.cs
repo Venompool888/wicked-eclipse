@@ -192,6 +192,14 @@ namespace CrucibleRestoration.Diagnostics
             result.AppendLine("A 为本机或先打开的记录，B 为队友记录。请确认来自同一局。");
             CompareHeader(result, "[build]", "构建");
             CompareHeader(result, "[rules]", "配置");
+            var a = new CoopReport.RuntimeCheck(_left.Rows);
+            var b = new CoopReport.RuntimeCheck(_right.Rows);
+            if (a.Payload != null && b.Payload != null && a.Payload != b.Payload)
+                result.AppendLine("双方运行状态不同，联机前请核对实际修饰器上限、退出恢复和入口状态。");
+            else if (a.Ready && b.Ready)
+                result.AppendLine("双方运行状态一致且就绪。");
+            else
+                result.AppendLine("双方运行状态未核实或未就绪，请先核对各自的启动记录。");
             CompareHeader(result, "[addons]", "已知插件");
             result.AppendLine();
             if (!Aligned)

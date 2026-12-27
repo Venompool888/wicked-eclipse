@@ -8,6 +8,49 @@ namespace CrucibleRestorationTests
         private static readonly EchoTrialConfig Enabled = new() { AllowMultiplayer = true };
 
         [Theory]
+        [InlineData(1485587607739743779L)]
+        [InlineData(5973112006018325L)]
+        public void SecondDiveLosesItsPoolTargetWhenTheFirstPlayerStartsTheRoom(long source)
+        {
+            var shared = EchoTrialPolicy.EvaluateGameplayOverrides(
+                SessionSafetySnapshot.FromFrame(false, 2, 2, false, false), Enabled);
+            const long dive = 0x2DF35E8CD9769DB4;
+            // Both actions are live at 26282. The first arrival at 26447 removes
+            // the pool before the second action reaches its transfer at 26463.
+            const ulong pool = (7UL << 32) | 1763;
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, source, dive, pool, exists: true));
+            Assert.True(CoopTrialPolicy.ShouldDetachDiveTarget(shared, source, dive, pool, exists: false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, source, dive, 0, exists: false));
+            // A rollback can bring the pool back. Never remember the previous frame's answer.
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, source, dive, pool, exists: true));
+            var group = new OpenEntryRoster();
+            group.Include(false, true, 0, true);
+            Assert.Equal(OpenEntryAction.Join, group.Plan(false, 0, TrialPhase.Locked));
+        }
+
+        [Fact]
+        public void MissingTargetsOnOtherTeleportsAndOutsideSharedTrialsStayNative()
+        {
+            const long dive = 0x2DF35E8CD9769DB4;
+            const long trial = 1485587607739743779L;
+            var shared = EchoTrialPolicy.EvaluateGameplayOverrides(
+                SessionSafetySnapshot.FromFrame(false, 2, 2, false, false), Enabled);
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, trial, dive + 1, 1, false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, 0, dive, 1, false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, 99, dive, 1, false));
+            foreach (var session in new[]
+            {
+                SessionSafetySnapshot.FromFrame(true, 1, 1, false, false),
+                SessionSafetySnapshot.FromFrame(false, 2, 2, true, false),
+                SessionSafetySnapshot.FromFrame(false, 2, 2, false, true)
+            })
+            {
+                var policy = EchoTrialPolicy.EvaluateGameplayOverrides(session, Enabled);
+                Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(policy, trial, dive, 1, false));
+            }
+        }
+
+        [Theory]
         [InlineData(2)]
         [InlineData(3)]
         [InlineData(4)]

@@ -148,5 +148,23 @@ namespace CrucibleRestorationTests
             Assert.False(QuestGateEvaluator.EvaluateCondition(QuestGateEvaluator.Step040MakeBloodOffering, 1, false, cfg, false).ShouldOverride);
             Assert.False(QuestGateEvaluator.EvaluateCondition(QuestGateEvaluator.Step023UnlockShop, 2, false, cfg, false).ShouldOverride);
         }
+
+        [Theory]
+        [InlineData(QuestGateEvaluator.Step011Unlock1stTrial, true)]
+        [InlineData(QuestGateEvaluator.Step012Unlock2ndTrial, true)]
+        [InlineData(QuestGateEvaluator.Step013Unlock3rdTrial, true)]
+        [InlineData(QuestGateEvaluator.Step014Unlock4thTrial, true)]
+        [InlineData(QuestGateEvaluator.Step040MakeBloodOffering, true)]
+        [InlineData(QuestGateEvaluator.Step023UnlockShop, true)]
+        [InlineData(0L, false)]
+        [InlineData(QuestGateEvaluator.AllRoadsLead, false)]
+        [InlineData(QuestGateEvaluator.Sacrament, false)]
+        [InlineData(QuestGateEvaluator.Step010TalkWithElsaAtMarket, false)]
+        [InlineData(QuestGateEvaluator.Step055TalkWithElsaInAtrium, false)]
+        [InlineData(1234567890123456789L, false)]
+        public void IsCrucibleStepGuid_MatchesOnlyTheSixCrucibleSteps(long stepGuid, bool expected)
+        {
+            Assert.Equal(expected, QuestGateEvaluator.IsCrucibleStepGuid(stepGuid));
+        }
     }
 }

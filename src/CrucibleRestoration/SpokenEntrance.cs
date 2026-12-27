@@ -17,11 +17,7 @@ namespace CrucibleRestoration
 {
     internal static unsafe partial class EchoTrialHooks
     {
-        private const long ElsaSacrament = 2028941591804566781L;
         private const long ElsaController = 39762266560499725L;
-        private const long ElsaMarket = 2103180064L;
-        private const long ElsaAtWhisper = -1417931535L;
-        private const long ElsaPatrol = 155992186L;
 
         private static readonly Dictionary<long, LocalizedMessage> _marketMessages =
             new Dictionary<long, LocalizedMessage>();
@@ -426,6 +422,202 @@ namespace CrucibleRestoration
             }
         }
 
+        private static void InstallElsaProximityHooks(PatchOwner harmony)
+        {
+            if (sizeof(EntityRef) != 8 ||
+                !MatchesUnboxedField<InteractableComponent>(
+                    nameof(InteractableComponent.InteractionStarterRef), 0))
+            {
+                throw new InvalidOperationException("Incompatible OpenBeta InteractableComponent layout.");
+            }
+
+            // Verified unique RVAs in OpenBeta (sharedCount=1):
+            // DisableDespawnDueToProximityWithAnyHero (0x38B8388), DisableSpawnDueToProximityWithAnyHero (0x14AB9B0).
+            PatchRequired(
+                harmony,
+                typeof(NpcSpawnerData),
+                "DisableDespawnDueToProximityWithAnyHero",
+                new[] { typeof(Frame), typeof(NpcInstanceData), typeof(EntityRef) },
+                typeof(bool),
+                prefix: nameof(PrefixDisableElsaDespawnProximity));
+
+            PatchRequired(
+                harmony,
+                typeof(NpcSpawnerData),
+                "DisableSpawnDueToProximityWithAnyHero",
+                new[] { typeof(Frame), typeof(NpcInstanceData), typeof(EntityRef) },
+                typeof(bool),
+                prefix: nameof(PrefixDisableElsaSpawnProximity));
+        }
+
+        private enum ElsaInteractionState
+        {
+            NotInteracting = 0,
+            Interacting = 1,
+            ReadFailed = 2,
+        }
+
+        // After FirstFooting, patrolling Elsa (155992186) stays spawned near the Whisper
+        // and blocks market Elsa (2103180064) via OnlySpawnIfAllTargetsAreUnspawned.
+        // Bypass only the proximity prevention check for the two earlier Sacrament Elsa
+        // instances while Sacrament is complete and Step010 is still open, preserving
+        // active dialogue interactions so a player mid-conversation is never interrupted.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool PrefixDisableElsaDespawnProximity(
+            Frame __0, NpcInstanceData __1, EntityRef __2, ref bool __result)
+        {
+            if (!_installed || _elsaProximityBreaker == null || __0 == null || __1 == null) return true;
+            long npcGuid;
+            long step010;
+            EntityRef npcEntity;
+            try
+            {
+                npcGuid = __1.Guid;
+                if (npcGuid != ElsaPatrol && npcGuid != ElsaAtWhisper) return true;
+                if (__1.NpcData.Id.Value != ElsaSacrament) return true;
+
+                var policy = Resolve(__0);
+                bool storyAllowed = policy.CanApplyCore(_elsaProximityBreaker.CanExecute) &&
+                                    policy.Config.StoryEntrance;
+                if (!storyAllowed) return true;
+
+                bool registered = QuestAPI.TryResolveRuntimeQuest(
+                    __0, new AssetRefGameQuestData { Id = (AssetGuid)AllRoadsLead }) != null;
+                bool sacramentComplete = QuestAPI.IsQuestComplete(
+                    __0, new AssetRefGameQuestData { Id = (AssetGuid)Sacrament });
+                step010 = SpokenStep(__0, Step010TalkWithElsaAtMarket);
+                if (!IsElsaMarketProximityWindow(storyAllowed, registered, sacramentComplete, step010))
+                    return true;
+
+                ElsaInteractionState interaction = CheckElsaInteraction(__0, __2, out npcEntity);
+                bool blockDespawn = interaction != ElsaInteractionState.NotInteracting;
+                if (!ShouldBypassElsaDespawnProximity(
+                        npcGuid, __1.NpcData.Id.Value, storyAllowed, registered, sacramentComplete, step010, blockDespawn))
+                {
+                    if (__0.IsVerified && blockDespawn)
+                    {
+                        try
+                        {
+                            if (_sessionTracker.TryReportElsaProximity(npcGuid, bypassed: false, (int)interaction))
+                            {
+                                string reason = interaction == ElsaInteractionState.Interacting ? "interacting" : "read-failed";
+                                _logBuffer.EnqueueInfo(
+                                    $"[spoken-elsa] frame={__0.Number} npc={npcGuid} despawn-proximity=kept reason={reason} spawner={__2.Index} step010={step010}");
+                            }
+                        }
+                        catch
+                        {
+                            // Diagnostic logging must never affect simulation control flow or trip breakers.
+                        }
+                    }
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                RecordHookFailure(_elsaProximityBreaker, ex);
+                return true;
+            }
+
+            __result = false;
+            if (__0.IsVerified)
+            {
+                try
+                {
+                    if (_sessionTracker.TryReportElsaProximity(npcGuid, bypassed: true, (int)ElsaInteractionState.NotInteracting))
+                    {
+                        _logBuffer.EnqueueInfo(
+                            $"[spoken-elsa] frame={__0.Number} npc={npcGuid} despawn-proximity=bypassed spawner={__2.Index} entity={npcEntity.Index} step010={step010}");
+                    }
+                }
+                catch
+                {
+                    // Never alter an already-decided simulation override on diagnostic failure.
+                }
+            }
+            return false;
+        }
+
+        // Once patrolling Elsa despawns, allow market Elsa (2103180064) to spawn
+        // immediately even if a hero is standing near the Sacrament market/whisper
+        // after InitCullProtectionActive was cleared on an earlier frame.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool PrefixDisableElsaSpawnProximity(
+            Frame __0, NpcInstanceData __1, EntityRef __2, ref bool __result)
+        {
+            if (!_installed || _elsaProximityBreaker == null || __0 == null || __1 == null) return true;
+            long npcGuid;
+            long step010;
+            try
+            {
+                npcGuid = __1.Guid;
+                if (npcGuid != ElsaMarket) return true;
+                if (__1.NpcData.Id.Value != ElsaSacrament) return true;
+
+                var policy = Resolve(__0);
+                bool storyAllowed = policy.CanApplyCore(_elsaProximityBreaker.CanExecute) &&
+                                    policy.Config.StoryEntrance;
+                if (!storyAllowed) return true;
+
+                bool registered = QuestAPI.TryResolveRuntimeQuest(
+                    __0, new AssetRefGameQuestData { Id = (AssetGuid)AllRoadsLead }) != null;
+                bool sacramentComplete = QuestAPI.IsQuestComplete(
+                    __0, new AssetRefGameQuestData { Id = (AssetGuid)Sacrament });
+                step010 = SpokenStep(__0, Step010TalkWithElsaAtMarket);
+
+                if (!ShouldBypassElsaSpawnProximity(
+                        npcGuid, __1.NpcData.Id.Value, storyAllowed, registered, sacramentComplete, step010))
+                    return true;
+            }
+            catch (Exception ex)
+            {
+                RecordHookFailure(_elsaProximityBreaker, ex);
+                return true;
+            }
+
+            __result = false;
+            if (__0.IsVerified)
+            {
+                try
+                {
+                    if (_sessionTracker.TryReportElsaProximity(npcGuid, bypassed: true, (int)ElsaInteractionState.NotInteracting))
+                    {
+                        _logBuffer.EnqueueInfo(
+                            $"[spoken-elsa] frame={__0.Number} npc={npcGuid} spawn-proximity=bypassed spawner={__2.Index} step010={step010}");
+                    }
+                }
+                catch
+                {
+                    // Never alter an already-decided simulation override on diagnostic failure.
+                }
+            }
+            return false;
+        }
+
+        private static ElsaInteractionState CheckElsaInteraction(Frame frame, EntityRef spawner, out EntityRef npcEntity)
+        {
+            npcEntity = EntityRef.None;
+            if (!spawner.IsValid) return ElsaInteractionState.ReadFailed;
+            npcEntity = NpcSpawnerData.GetSpawnedEntityInstanceRef(frame, spawner);
+            if (!npcEntity.IsValid || !frame.Exists(npcEntity)) return ElsaInteractionState.NotInteracting;
+
+            int index = ResolveComponentIndex<InteractableComponent>(ref _interactableComponentIndex);
+            if (index < 0 || !ComponentSizeMatches(Il2CppClassPointerStore<InteractableComponent>.NativeClassPtr, sizeof(InteractableComponent)))
+                return ElsaInteractionState.ReadFailed;
+
+            ulong* blocks = stackalloc ulong[8];
+            if (!TryGetComponentSetBlocks(frame, npcEntity, blocks))
+                return ElsaInteractionState.ReadFailed;
+            if (!IsComponentBitSet(blocks, index))
+                return ElsaInteractionState.NotInteracting;
+
+            var interactable = (InteractableComponent*)frame.GetPointer(npcEntity, index, EcsAccess.Read);
+            if (interactable == null) return ElsaInteractionState.ReadFailed;
+            return interactable->InteractionStarterRef.IsValid
+                ? ElsaInteractionState.Interacting
+                : ElsaInteractionState.NotInteracting;
+        }
+
         // All Roads Lead is stripped in the beta. Its conditions also appear on
         // unrelated characters throughout Sacrament. Match only Elsa's own conditions
         // (StoryEntrance) and stonemasonsShop's before/afterARL ambience states
@@ -433,13 +625,26 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixElsaPrerequisite(QuantumConditionQuestState __instance, Frame __0, ref bool __result)
         {
-            if (!_installed || __instance == null || __0 == null) return true;
+            if (!_installed || _conditionBreaker == null || __instance == null || __0 == null) return true;
             try
             {
                 var quest = __instance.Step;
                 if (quest.Id.Value != AllRoadsLead || __instance.State != QuantumConditionQuestState.QuestState.Completed)
                     return true;
                 var policy = Resolve(__0);
+                bool bootstrapOnly = false;
+                if (!policy.Allowed &&
+                    policy.Reason == "waiting-for-session" &&
+                    __0.ActivePlayerCount == 0 &&
+                    __0.PlayerConnectedCount == 0)
+                {
+                    var bootstrap = SessionSafetyGate.ResolveStoryBootstrapFrame(__0, _config);
+                    if (bootstrap.CanApplyCore(_conditionBreaker.CanExecute))
+                    {
+                        policy = bootstrap;
+                        bootstrapOnly = true;
+                    }
+                }
                 if (!policy.CanApplyCore(_conditionBreaker.CanExecute)) return true;
 
                 bool registered = QuestAPI.TryResolveRuntimeQuest(__0, quest) != null;
@@ -449,17 +654,38 @@ namespace CrucibleRestoration
                 {
                     bool sacramentComplete = QuestAPI.IsQuestComplete(__0,
                         new AssetRefGameQuestData { Id = (AssetGuid)Sacrament });
-                    bool isElsa = sacramentComplete && IsElsaCondition(__0, __instance);
+                    long matchedNpcGuid = 0L;
+                    bool isElsa = sacramentComplete &&
+                        (bootstrapOnly
+                            ? TryMatchElsaSpawn(__0, __instance, out matchedNpcGuid)
+                            : IsElsaCondition(__0, __instance, out matchedNpcGuid));
                     var elsaDecision = EvaluateElsaPrerequisite(quest.Id.Value, (int)__instance.State, __instance.Invert,
                         isElsa, registered, sacramentComplete);
                     if (elsaDecision.ShouldOverride)
                     {
                         __result = elsaDecision.ResultValue;
-                        if (policy.Config.DiagnosticLogging)
-                            LogDiagnosticRateLimited(policy.Config, $"[spoken] Elsa prerequisite frame={__0.Number} passed={__result}");
+                        try
+                        {
+                            if (bootstrapOnly && __0.IsVerified && matchedNpcGuid != 0L &&
+                                _sessionTracker.TryReportElsaBootstrap(matchedNpcGuid, __result))
+                            {
+                                _logBuffer.EnqueueInfo(
+                                    $"[spoken-elsa] frame={__0.Number} bootstrap-override npc={matchedNpcGuid} passed={__result} coop={policy.IsCoop}");
+                            }
+                            else if (policy.Config.DiagnosticLogging)
+                            {
+                                LogDiagnosticRateLimited(policy.Config, $"[spoken] Elsa prerequisite frame={__0.Number} passed={__result}");
+                            }
+                        }
+                        catch
+                        {
+                            // Never alter an already-decided simulation override on diagnostic failure.
+                        }
                         return false;
                     }
                 }
+
+                if (bootstrapOnly) return true;
 
                 if (policy.Config.UnlockAtriumAccess && IsMasonryFloorCondition(__0, __instance))
                 {
@@ -476,8 +702,15 @@ namespace CrucibleRestoration
                     if (floorDecision.ShouldOverride)
                     {
                         __result = floorDecision.ResultValue;
-                        if (policy.Config.DiagnosticLogging)
-                            LogDiagnosticRateLimited(policy.Config, $"[atrium-floor] ambience prerequisite frame={__0.Number} passed={__result}");
+                        try
+                        {
+                            if (policy.Config.DiagnosticLogging)
+                                LogDiagnosticRateLimited(policy.Config, $"[atrium-floor] ambience prerequisite frame={__0.Number} passed={__result}");
+                        }
+                        catch
+                        {
+                            // Never alter an already-decided simulation override on diagnostic failure.
+                        }
                         return false;
                     }
                 }
@@ -505,13 +738,21 @@ namespace CrucibleRestoration
             return ContainsCondition(ambience?.Conditions, condition);
         }
 
-        private static bool IsElsaCondition(Frame frame, QuantumConditionQuestState condition)
+        private static bool TryMatchElsaSpawn(Frame frame, QuantumConditionQuestState condition, out long matchedNpcGuid)
         {
+            matchedNpcGuid = 0L;
             var storage = frame.InstanceDataStorage;
-            if (!condition.Invert && storage?.m_storageNpcInstanceData?.m_lookup != null &&
-                (MatchesElsaSpawn(storage, ElsaMarket, condition) ||
-                 MatchesElsaSpawn(storage, ElsaAtWhisper, condition) ||
-                 MatchesElsaSpawn(storage, ElsaPatrol, condition)))
+            if (condition.Invert || storage?.m_storageNpcInstanceData?.m_lookup == null)
+                return false;
+            if (MatchesElsaSpawn(storage, ElsaMarket, condition)) { matchedNpcGuid = ElsaMarket; return true; }
+            if (MatchesElsaSpawn(storage, ElsaAtWhisper, condition)) { matchedNpcGuid = ElsaAtWhisper; return true; }
+            if (MatchesElsaSpawn(storage, ElsaPatrol, condition)) { matchedNpcGuid = ElsaPatrol; return true; }
+            return false;
+        }
+
+        private static bool IsElsaCondition(Frame frame, QuantumConditionQuestState condition, out long matchedNpcGuid)
+        {
+            if (TryMatchElsaSpawn(frame, condition, out matchedNpcGuid))
                 return true;
 
             var controller = frame.Context.ResourceManager?.GetAsset((AssetGuid)ElsaController)?
@@ -628,22 +869,47 @@ namespace CrucibleRestoration
         {
             // Montain's first conversation sets this event. The default storefront
             // contains the notice, and only the level 1 payload has the teleport.
-            bool met = SpokenStep(frame, Step010TalkWithElsaAtMarket) == QuestStepStateCompleted;
+            long step010 = SpokenStep(frame, Step010TalkWithElsaAtMarket);
+            bool met = step010 == QuestStepStateCompleted;
             long guard = LegacyQuestAPI.GetWorldEventFlagState(frame,
                 new AssetRefWorldEventData { Id = (AssetGuid)GuardMontainInteraction });
             // Existing shortcut worlds may have reached the antechamber before
             // step 010 existed for the player. Never require another guard encounter.
-            bool reached = SpokenStep(frame, Step020MeetElsaInAntechamber) == QuestStepStateCompleted ||
-                           SpokenStep(frame, Step030TalkToElsaInAntechamber) > 0 ||
-                           SpokenStep(frame, Step040MakeBloodOffering) > 0 ||
-                           SpokenStep(frame, Step050AwakenTheCrypt) > 0 ||
-                           SpokenStep(frame, Step055TalkWithElsaInAtrium) > 0;
+            // The door can already be open before the altar unlock. Keep these
+            // steps distinct so completing the conversation also produces a log.
+            long bloodDoor = SpokenStep(frame, Step040MakeBloodOffering);
+            long whisper = SpokenStep(frame, Step050AwakenTheCrypt);
+            long atriumElsa = SpokenStep(frame, Step055TalkWithElsaInAtrium);
+            bool reached = bloodDoor > 0 || whisper > 0 || atriumElsa > 0 ||
+                           SpokenStep(frame, Step020MeetElsaInAntechamber) == QuestStepStateCompleted ||
+                           SpokenStep(frame, Step030TalkToElsaInAntechamber) > 0;
             long elsa = reached ? 0 : LegacyQuestAPI.GetWorldEventFlagState(frame,
                 new AssetRefWorldEventData { Id = (AssetGuid)ElsaCrucibleDialog });
-            var progress = SpokenEntranceProgress.FromEvents(met, guard, reached, elsa);
+            bool sacramentComplete = false;
+            bool firstFootingComplete = false;
+            if (report)
+            {
+                try
+                {
+                    sacramentComplete = QuestAPI.IsQuestComplete(frame,
+                        new AssetRefGameQuestData { Id = (AssetGuid)Sacrament });
+                    firstFootingComplete = QuestAPI.IsQuestComplete(frame,
+                        new AssetRefGameQuestData { Id = (AssetGuid)FirstFooting });
+                }
+                catch
+                {
+                    // Diagnostic quest reads must never disrupt entrance progression.
+                }
+            }
+            var progress = SpokenEntranceProgress.FromEvents(
+                met, guard, reached, elsa, bloodDoor, whisper, atriumElsa,
+                step010, sacramentComplete, firstFootingComplete);
             if (report && _sessionTracker.TryReportSpokenEntrance(progress))
-                _logBuffer.EnqueueInfo($"[spoken] frame={frame.Number} market={met} guard={progress.GuardAdmitted} " +
-                    $"chamber={progress.ReachedChamber} door={progress.CanEnter}");
+                _logBuffer.EnqueueInfo(
+                    $"[spoken] frame={frame.Number} market={met} guard={progress.GuardAdmitted} " +
+                    $"chamber={progress.ReachedChamber} door={progress.CanEnter} " +
+                    $"step040={bloodDoor} step050={whisper} step055={atriumElsa} introComplete={progress.IntroComplete} " +
+                    $"step010={step010} sacrament={sacramentComplete} firstFooting={firstFootingComplete}");
             return progress;
         }
     }

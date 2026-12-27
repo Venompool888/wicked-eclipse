@@ -338,10 +338,22 @@ namespace CrucibleRestorationTests
             var soloCfg = EchoTrialConfig.CreateDefault();
             var soloOffline = SessionSafetySnapshot.FromFrame(offline: true, active: 1, connected: 1, matchmaking: false, instanced: false);
             var soloDecision = EchoTrialPolicy.EvaluateGameplayOverrides(soloOffline, soloCfg);
-            var soloRules = soloDecision.TrialRules(localHookReady: true, TrialPhase.Open, 0, 0);
+
+            // Offline outside Crucible (no active playlist/statue) MUST NOT enable trial rules.
+            Assert.Null(soloDecision.TrialRules(localHookReady: true, TrialPhase.Open, 0, 0));
+
+            var soloRules = soloDecision.TrialRules(
+                localHookReady: true,
+                TrialPhase.Open,
+                QuestGateEvaluator.Step011Unlock1stTrial,
+                CoopTrialPolicy.FirstPlaylist);
             Assert.True(EchoTrialPolicy.ShouldDisableMidRunSeneschalRoom(soloRules, soloRules != null));
 
-            var soloTripped = soloDecision.TrialRules(localHookReady: false, TrialPhase.Open, 0, 0);
+            var soloTripped = soloDecision.TrialRules(
+                localHookReady: false,
+                TrialPhase.Open,
+                QuestGateEvaluator.Step011Unlock1stTrial,
+                CoopTrialPolicy.FirstPlaylist);
             Assert.False(EchoTrialPolicy.ShouldDisableMidRunSeneschalRoom(soloTripped, soloTripped != null));
 
             var coopCfg = new EchoTrialConfig
@@ -401,6 +413,90 @@ namespace CrucibleRestorationTests
             Assert.False(EchoTrialPolicy.EvaluateGameplayOverrides(instanced, coopCfg).Allowed);
             Assert.True(EchoTrialPolicy.EvaluateGameplayOverrides(coopSession, soloCfg).Allowed);
             Assert.False(EchoTrialPolicy.EvaluateGameplayOverrides(coopSession, new EchoTrialConfig { AllowMultiplayer = false }).Allowed);
+        }
+
+        [Theory]
+        [InlineData(TrialPhase.Open, QuestGateEvaluator.Step011Unlock1stTrial, CoopTrialPolicy.FirstPlaylist, true)]
+        [InlineData(TrialPhase.Locked, QuestGateEvaluator.Step011Unlock1stTrial, CoopTrialPolicy.FirstPlaylist, true)]
+        [InlineData(TrialPhase.Open, QuestGateEvaluator.Step012Unlock2ndTrial, BossRushPolicy.Playlist, true)]
+        [InlineData(TrialPhase.Locked, QuestGateEvaluator.Step012Unlock2ndTrial, BossRushPolicy.Playlist, true)]
+        [InlineData(TrialPhase.Open, 0L, 0L, false)]
+        [InlineData(TrialPhase.Locked, 0L, 0L, false)]
+        [InlineData(TrialPhase.Generating, QuestGateEvaluator.Step011Unlock1stTrial, CoopTrialPolicy.FirstPlaylist, false)]
+        [InlineData(TrialPhase.Resetting, QuestGateEvaluator.Step011Unlock1stTrial, CoopTrialPolicy.FirstPlaylist, false)]
+        [InlineData(TrialPhase.Finished, QuestGateEvaluator.Step011Unlock1stTrial, CoopTrialPolicy.FirstPlaylist, false)]
+        [InlineData(TrialPhase.Finished, QuestGateEvaluator.Step012Unlock2ndTrial, BossRushPolicy.Playlist, false)]
+        [InlineData(TrialPhase.Locked, QuestGateEvaluator.Step012Unlock2ndTrial, CoopTrialPolicy.FirstPlaylist, false)]
+        [InlineData(TrialPhase.Locked, QuestGateEvaluator.Step011Unlock1stTrial, BossRushPolicy.Playlist, false)]
+        [InlineData(TrialPhase.Locked, QuestGateEvaluator.Step013Unlock3rdTrial, 639508639263583194L, false)]
+        public void OfflineTrialRules_ScopeClosedOutsideActiveTrial_PreservesTrial1AndTrial2(
+            TrialPhase phase, long statue, long source, bool expected)
+        {
+            var cfg = EchoTrialConfig.CreateDefault();
+            var offline = SessionSafetySnapshot.FromFrame(offline: true, active: 1, connected: 1, matchmaking: false, instanced: false);
+            var decision = EchoTrialPolicy.EvaluateGameplayOverrides(offline, cfg);
+            Assert.False(decision.IsCoop);
+
+            var rules = decision.TrialRules(localHookReady: true, phase, statue, source);
+            Assert.Equal(expected, rules != null);
+            Assert.Equal(expected, EchoTrialPolicy.ShouldRestoreFoodHealing(rules, rules != null));
+            Assert.Equal(expected, EchoTrialPolicy.ShouldDisableStageModifierChoices(rules, rules != null));
+
+            // Offline local circuit breaker tripping still disables rules cleanly.
+            Assert.Null(decision.TrialRules(localHookReady: false, phase, statue, source));
+        }
+
+        [Fact]
+        public void OfflineTrialRules_RespectsTrial2DisableFlag()
+        {
+            var cfg = new EchoTrialConfig { UnlockTrial1 = true, UnlockTrial2 = false, DisableContentInstancing = true };
+            var offline = SessionSafetySnapshot.FromFrame(offline: true, active: 1, connected: 1, matchmaking: false, instanced: false);
+            var decision = EchoTrialPolicy.EvaluateGameplayOverrides(offline, cfg);
+
+            Assert.NotNull(decision.TrialRules(true, TrialPhase.Locked, QuestGateEvaluator.Step011Unlock1stTrial, CoopTrialPolicy.FirstPlaylist));
+            Assert.Null(decision.TrialRules(true, TrialPhase.Locked, QuestGateEvaluator.Step012Unlock2ndTrial, BossRushPolicy.Playlist));
+        }
+
+        [Theory]
+        [InlineData(true, true, true, true, true, false, true)]
+        [InlineData(false, true, true, true, true, false, false)]
+        [InlineData(true, false, true, true, true, false, false)]
+        [InlineData(true, true, false, true, true, false, false)]
+        [InlineData(true, true, true, false, true, false, false)]
+        [InlineData(true, true, true, true, false, false, false)]
+        [InlineData(true, true, false, false, true, false, false)]
+        // Co-op lockstep: process-wide missing hook fails open on all peers, while a
+        // single-peer local breaker trip preserves lockstep retry across peers.
+        [InlineData(true, true, false, true, true, true, false)]
+        [InlineData(true, true, true, false, true, true, true)]
+        [InlineData(true, true, true, true, false, true, true)]
+        [InlineData(true, true, true, false, false, true, true)]
+        public void ShouldBlockTraceHeal_FailsOpenOfflineAndPreservesCoopLockstep(
+            bool restoreEnabled,
+            bool overridesAllowed,
+            bool foodBagHookInstalled,
+            bool foodBagBreakerReady,
+            bool traceHealBreakerReady,
+            bool isCoop,
+            bool expected)
+        {
+            var cfg = new EchoTrialConfig { RestoreFoodHealingAndDisableTraceHeal = restoreEnabled };
+            Assert.Equal(expected, EchoTrialPolicy.ShouldBlockTraceHeal(
+                cfg,
+                overridesAllowed,
+                foodBagHookInstalled,
+                foodBagBreakerReady,
+                traceHealBreakerReady,
+                isCoop));
+        }
+
+        [Fact]
+        public void ShouldSuppressCruciblePluginAction_FailsOpenWhenFoodBagUnlockNotReady()
+        {
+            var cfg = EchoTrialConfig.CreateDefault();
+            Assert.True(EchoTrialPolicy.ShouldSuppressCruciblePluginAction(interactWasPressed: false, cfg, overridesAllowed: true, foodBagUnlockReady: true));
+            Assert.False(EchoTrialPolicy.ShouldSuppressCruciblePluginAction(interactWasPressed: false, cfg, overridesAllowed: true, foodBagUnlockReady: false));
+            Assert.False(EchoTrialPolicy.ShouldSuppressCruciblePluginAction(interactWasPressed: true, cfg, overridesAllowed: true, foodBagUnlockReady: true));
         }
     }
 }

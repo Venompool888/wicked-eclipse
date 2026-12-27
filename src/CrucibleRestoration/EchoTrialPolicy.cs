@@ -16,14 +16,21 @@ namespace CrucibleRestoration
 
     public enum StageRoll { Native, Skip, RewardOnly }
 
-    public readonly record struct SpokenEntranceProgress(bool MetElsa, bool GuardAdmitted, bool ReachedChamber)
+    public readonly record struct SpokenEntranceProgress(bool MetElsa, bool GuardAdmitted, bool ReachedChamber,
+        long BloodDoor = 0, long Whisper = 0, long AtriumElsa = 0,
+        long Step010 = 0, bool SacramentComplete = false, bool FirstFootingComplete = false)
     {
         public bool CanEnter => ReachedChamber || (MetElsa && GuardAdmitted);
+        internal bool IntroComplete => AtriumElsa == QuestGateEvaluator.QuestStepStateCompleted;
 
         // Montain tests the entire -1 mask. The chamber conversation sets bit
         // 256, removing him even on old worlds that never saw his admission.
-        internal static SpokenEntranceProgress FromEvents(bool met, long guardFlags, bool reached, long elsaFlags) =>
-            new(met, guardFlags != 0, reached || (elsaFlags & 256L) != 0);
+        internal static SpokenEntranceProgress FromEvents(bool met, long guardFlags, bool reached, long elsaFlags,
+            long bloodDoor = 0, long whisper = 0, long atriumElsa = 0,
+            long step010 = 0, bool sacramentComplete = false, bool firstFootingComplete = false) =>
+            new(met, guardFlags != 0,
+                reached || bloodDoor > 0 || whisper > 0 || atriumElsa > 0 || (elsaFlags & 256L) != 0,
+                bloodDoor, whisper, atriumElsa, step010, sacramentComplete, firstFootingComplete);
     }
 
     internal readonly record struct MasonrySnapshot(long Loaded, bool Stable, bool Busy, bool Conflict)
@@ -80,10 +87,11 @@ namespace CrucibleRestoration
         public bool CanApplyCore(bool localHookReady) => Allowed && (IsCoop || localHookReady);
 
         // HUD failures on one peer must never change food use or trial rewards on a replay.
+        // Require an active Trial 1 or Trial 2 phase offline too so trial HUD/food/modifier
+        // overrides never leak into Sacrament or pre-Sacrament story progression.
         public EchoTrialConfig TrialRules(bool localHookReady, TrialPhase phase, long statue, long source)
         {
             if (!CanApplyCore(localHookReady)) return null;
-            if (!IsCoop) return Config;
             return (phase is TrialPhase.Open or TrialPhase.Locked) &&
                 CoopTrialPolicy.Matches(Config, statue, source)
                 ? Config : null;
@@ -289,6 +297,60 @@ namespace CrucibleRestoration
             return new PolicyDecision(config, "offline-or-solo-private-realm");
         }
 
+        // Narrow bootstrap policy strictly for Elsa's AllRoadsLead spawn/disable
+        // conditions during zero-player realm load frames (LoadPersistentData).
+        // Must stay a pure function of deterministic Frame state (never gate on
+        // a process-local hasBootstrapped latch). Preserves every safety and
+        // co-op lockstep gate except ActiveConnectedPlayers == 0.
+        public static PolicyDecision EvaluateStoryBootstrapOverrides(SessionSafetySnapshot session, EchoTrialConfig config)
+        {
+            if (config == null)
+            {
+                return new PolicyDecision(null, "missing-config");
+            }
+
+            if (!session.InActiveRealm)
+            {
+                return new PolicyDecision(null, "not-in-realm");
+            }
+
+            if (session.IsInstancedRealm)
+            {
+                return new PolicyDecision(null, "instanced-realm-skipped");
+            }
+
+            if (session.ConnectivityMode == SessionConnectivityMode.Unknown || session.ActiveConnectedPlayers < 0)
+            {
+                return new PolicyDecision(null, "waiting-for-session");
+            }
+
+            if (session.IsMatchmaking)
+            {
+                return new PolicyDecision(null, "matchmaking-skipped");
+            }
+
+            if (session.HasMultiplePlayers || session.IsOnlineNonPrivate || session.ConnectivityMode == SessionConnectivityMode.OnlineMultiplayer)
+            {
+                if (!config.AllowMultiplayer) return new PolicyDecision(null, "multiplayer-safe-gated");
+                if (!config.UnlockTrial1 || !config.DisableContentInstancing)
+                    return new PolicyDecision(null, "coop-requires-trial1-and-legacy-pool");
+                if (!config.Cooperative.StoryEntrance) return new PolicyDecision(null, "story-entrance-disabled");
+                return new PolicyDecision(config.Cooperative, "story-bootstrap-multiplayer", true);
+            }
+
+            if (!config.StoryEntrance)
+            {
+                return new PolicyDecision(null, "story-entrance-disabled");
+            }
+
+            if (session.IsPrivateRealm && session.ConnectivityMode == SessionConnectivityMode.OnlineCoopOrPrivate)
+            {
+                return new PolicyDecision(config, "story-bootstrap-solo-private-online");
+            }
+
+            return new PolicyDecision(config, "story-bootstrap-offline");
+        }
+
         public static bool ShouldClearContentInstancing(bool currentFlag, EchoTrialConfig config, bool overridesAllowed)
         {
             return overridesAllowed && config != null && config.DisableContentInstancing && currentFlag;
@@ -349,9 +411,29 @@ namespace CrucibleRestoration
             return wheelKind == FoodWheelKind && ShouldRestoreFoodHealing(config, overridesAllowed);
         }
 
-        public static bool ShouldSuppressCruciblePluginAction(bool interactWasPressed, EchoTrialConfig config, bool overridesAllowed)
+        public static bool ShouldSuppressCruciblePluginAction(
+            bool interactWasPressed,
+            EchoTrialConfig config,
+            bool overridesAllowed,
+            bool foodBagUnlockReady = true)
         {
-            return ShouldRestoreFoodHealing(config, overridesAllowed) && !interactWasPressed;
+            return foodBagUnlockReady && ShouldRestoreFoodHealing(config, overridesAllowed) && !interactWasPressed;
+        }
+
+        // Fail open to vanilla Trace Heal whenever the [F] food-bag unlock hook is not
+        // installed, or (offline) when either healing circuit breaker has tripped so
+        // solo players never lose both heals while co-op peers stay lockstep-deterministic.
+        public static bool ShouldBlockTraceHeal(
+            EchoTrialConfig config,
+            bool overridesAllowed,
+            bool foodBagHookInstalled,
+            bool foodBagBreakerReady,
+            bool traceHealBreakerReady,
+            bool isCoop = false)
+        {
+            return ShouldRestoreFoodHealing(config, overridesAllowed) &&
+                   foodBagHookInstalled &&
+                   (isCoop || (foodBagBreakerReady && traceHealBreakerReady));
         }
 
         public static bool ShouldRunLoopGuards(EchoTrialConfig config, bool overridesAllowed)
@@ -420,6 +502,8 @@ namespace CrucibleRestoration
     /// </summary>
     public sealed class SessionLifecycleTracker
     {
+        // Set before hook publication. EnterRealm/ExitToMenu reset only session data.
+        internal CoopRuntimeStatus Runtime { get; set; }
         private readonly object _gate = new object();
         private long _sessionEpoch;
         private bool _inRealm;
@@ -430,6 +514,9 @@ namespace CrucibleRestoration
         private string _loggedCoopParityHash;
         private bool _atriumApplied;
         private SpokenEntranceProgress? _reportedEntrance;
+        private readonly Dictionary<long, bool> _reportedElsaBootstraps = new();
+        private readonly Dictionary<long, (bool Bypassed, int ReasonCode)> _reportedElsaProximities = new();
+        private readonly Dictionary<(int Entity, int Hero, bool Verified), (long? Pending, bool Encounter)> _altarChecks = new();
         private MasonrySnapshot? _reportedMasonry;
         private MasonryFloorSnapshot? _reportedMasonryFloor;
         private bool _vendorStockApplied;
@@ -553,6 +640,42 @@ namespace CrucibleRestoration
             }
         }
 
+        internal bool TryReportElsaBootstrap(long npcGuid, bool passed)
+        {
+            lock (_gate)
+            {
+                if (_reportedElsaBootstraps.TryGetValue(npcGuid, out bool previous) && previous == passed)
+                    return false;
+                _reportedElsaBootstraps[npcGuid] = passed;
+                return true;
+            }
+        }
+
+        internal bool TryReportElsaProximity(long npcGuid, bool bypassed, int reasonCode)
+        {
+            lock (_gate)
+            {
+                var state = (bypassed, reasonCode);
+                if (_reportedElsaProximities.TryGetValue(npcGuid, out var previous) && previous == state)
+                    return false;
+                _reportedElsaProximities[npcGuid] = state;
+                return true;
+            }
+        }
+
+        // A native rejection skips the offering queries (null), unlike an empty pool (0).
+        internal bool TryReportAltarCheck(int entity, bool verified, long? pending, bool encounter, int hero)
+        {
+            lock (_gate)
+            {
+                var key = (entity, hero, verified);
+                var state = (pending, encounter);
+                if (_altarChecks.TryGetValue(key, out var previous) && previous == state) return false;
+                _altarChecks[key] = state;
+                return true;
+            }
+        }
+
         internal bool TryReportMasonry(MasonrySnapshot snapshot)
         {
             lock (_gate)
@@ -622,6 +745,9 @@ namespace CrucibleRestoration
             _loggedCoopParityHash = null;
             _atriumApplied = false;
             _reportedEntrance = null;
+            _reportedElsaBootstraps.Clear();
+            _reportedElsaProximities.Clear();
+            _altarChecks.Clear();
             _reportedMasonry = null;
             _reportedMasonryFloor = null;
             _vendorStockApplied = false;

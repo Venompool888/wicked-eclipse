@@ -72,6 +72,7 @@ namespace CrucibleRestoration.Diagnostics
                 switch (Tag)
                 {
                     case "[coop-ready]": return "入口状态";
+                    case "[coop-runtime]": return "运行状态";
                     case "[session-frame]": return "人数与规则";
                     case "[legacy-roster]": return "旧版人数";
                     case "[melon-only]": return "仅加载器记录";
@@ -106,6 +107,42 @@ namespace CrucibleRestoration.Diagnostics
 
     internal sealed partial class CoopReport
     {
+        // Installation is process-wide. Never infer an effective cap from [rules],
+        // or silently select the first of two contradictory installation reports.
+        internal sealed class RuntimeCheck
+        {
+            internal readonly string Payload;
+            internal readonly string Description;
+            internal readonly bool Ready;
+
+            internal RuntimeCheck(List<CoopRow> rows)
+            {
+                var messages = new List<string>();
+                var hooks = rows.Where(r => r.Tag == "[hooks]").Select(r => r.Get("installed")).Distinct().Take(2).ToArray();
+                if (hooks.Length == 0) messages.Add("缺少挂钩成功记录");
+                else if (hooks.Length > 1) messages.Add("挂钩安装记录相互矛盾");
+                else if (hooks[0] == "Partial") messages.Add("挂钩仅部分安装");
+                else if (hooks[0] == "False") messages.Add("挂钩安装失败");
+
+                var first = rows.FirstOrDefault(r => r.Tag == "[coop-runtime]");
+                if (first == null)
+                    messages.Add("缺少运行状态记录，修饰器上限、退出恢复和入口状态未知");
+                else if (rows.Any(r => r.Tag == first.Tag && r.Payload != first.Payload))
+                    messages.Add("运行状态记录相互矛盾");
+                else
+                {
+                    Payload = first.Payload;
+                    string requested = first.Get("requested"), active = first.Get("active");
+                    bool recovery = first.Get("recovery") == "True", entrance = first.Get("entrance") == "True";
+                    Ready = messages.Count == 0 && active == requested && recovery && entrance;
+                    messages.Add("修饰器上限目标 " + requested + "，实际" + (active == "unknown" ? "未知" : " " + active));
+                    messages.Add(recovery ? "退出恢复已就绪" : "退出恢复未就绪");
+                    messages.Add(entrance ? "入口已就绪" : "入口未就绪");
+                }
+                Description = string.Join("，", messages) + (Ready ? "。" : "。运行状态未核实或未就绪，联机前请核对。");
+            }
+        }
+
         internal readonly List<CoopRow> Rows = new List<CoopRow>();
         private DateTime _boot, _start;
         internal bool IsLocal { get; private set; }
@@ -329,8 +366,7 @@ namespace CrucibleRestoration.Diagnostics
                 }
                 if (rules != null && (rules.Get("multiplayer") != "True" || rules.Get("trial") != "True" || rules.Get("legacy") != "True"))
                     result.AppendLine("请核对联机开关、第一试炼和同世界入口，至少一项未开启。");
-                if (!Rows.Any(r => r.Tag == "[hooks]" && r.Get("installed") == "True"))
-                    result.AppendLine("缺少挂钩成功记录，试炼功能是否生效待核实。");
+                result.AppendLine(new RuntimeCheck(Rows).Description);
                 if (!melonOnly) result.AppendLine(HasExit ? "已记录正常退出回调。" : "未记录退出。可能仍在运行、日志不完整或进程中断。");
             }
             if (!HasEngine) result.AppendLine("未匹配本次引擎日志，保存和断线情况未知。");

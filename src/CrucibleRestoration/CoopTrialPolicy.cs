@@ -38,14 +38,15 @@ namespace CrucibleRestoration
     public static class CoopTrialPolicy
     {
         public const long FirstPlaylist = 1485587607739743779L;
+        internal const long EnterRunAction = 3311094110084308404L;
         internal const long EchoKnightBattle = 2948154980826799008L;
         internal const long EchoKnightFloor = 402881206395237272L;
 
-        // The Boss Rush playlist can reuse this arena. Pool re-entry and food
-        // settings are independent of the native co-op resurrection action.
+        // Both trials use BossC. Validate the statue/source pair before looking at
+        // the room. In-place resurrection is independent of pool re-entry.
         internal static bool AllowBossRescue(PolicyDecision policy, TrialPhase phase, long statue, long source) =>
             policy.IsCoop && policy.Allowed && phase == TrialPhase.Locked &&
-            statue == QuestGateEvaluator.Step011Unlock1stTrial && source == FirstPlaylist;
+            Matches(policy.Config, statue, source);
 
         // A battle membership bit can survive a transfer. A fall needs a living
         // ally in the exact room containing the grounded position.
@@ -66,6 +67,11 @@ namespace CrucibleRestoration
         internal static bool Supported(EchoTrialConfig config, long source) =>
             (source == FirstPlaylist && config?.UnlockTrial1 == true) ||
             (source == BossRushPolicy.Playlist && BossRushPolicy.Enabled(config));
+
+        internal static bool ShouldDetachDiveTarget(PolicyDecision policy, long source, long action,
+            ulong target, bool exists) =>
+            action == EnterRunAction && target != 0 && !exists &&
+            policy.IsCoop && Supported(policy.Config, source);
 
         internal static bool UseFirstRoomGroup(PolicyDecision policy, long source, int activePlayers) =>
             policy.IsCoop && activePlayers > 1 && Supported(policy.Config, source);

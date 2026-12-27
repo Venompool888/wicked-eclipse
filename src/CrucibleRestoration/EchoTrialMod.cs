@@ -13,18 +13,18 @@ namespace CrucibleRestoration
     public sealed class EchoTrialMod : MelonMod
     {
         internal const string ModName = "Crucible Restoration";
-        internal const string ModVersion = "1.0.0";
+        internal const string ModVersion = "1.1.0";
 
         private readonly DiagnosticLogBuffer _logBuffer = new DiagnosticLogBuffer();
         private readonly SessionLifecycleTracker _sessionTracker = new SessionLifecycleTracker();
 
-        private EchoTrialConfig _config = EchoTrialConfig.CreateDefault();
+        private readonly EchoTrialConfig _config = EchoTrialConfig.CreateDefault().Normalize();
         private bool _hooksInstalled;
+        private bool _audioAttempted;
         private RecorderState _reportedRecorderState;
 
         public override void OnInitializeMelon()
         {
-            _config = EchoTrialConfig.CreateDefault().Normalize();
             if (_config.CoopDiagnostics) StartRecorder();
 
             LoggerInstance.Msg("=====================================================");
@@ -32,6 +32,7 @@ namespace CrucibleRestoration
             LoggerInstance.Msg($"Build: {ReadBuildStamp()}");
             LoggerInstance.Msg($"Target: {EchoTrialPolicy.TargetBuildLabel} | CLR={Environment.Version} | x64={Environment.Is64BitProcess}");
             LoggerInstance.Msg($"Config: {_config.FormatSummary()}");
+            LoggerInstance.Msg("[boss-audio] built-in scope=all-trials, waiting for first realm");
             LoggerInstance.Msg("=====================================================");
         }
 
@@ -67,7 +68,8 @@ namespace CrucibleRestoration
             }
             finally
             {
-                _logBuffer.Recorder?.Record($"[hooks] installed={_hooksInstalled}");
+                string status = !_hooksInstalled ? "False" : _sessionTracker.Runtime?.Ready == true ? "True" : "Partial";
+                _logBuffer.Recorder?.Record($"[hooks] installed={status}");
             }
         }
 
@@ -79,6 +81,7 @@ namespace CrucibleRestoration
             {
                 _logBuffer.Recorder?.Menu();
                 _sessionTracker.ExitToMenu();
+                BossRushAudio.Clear();
                 EchoTrialHooks.ResetForSessionExit();
                 LoggerInstance.Msg($"[session] Returned to '{sceneName}'; cleared per-session state and restored runtime asset overrides.");
             }
@@ -89,6 +92,12 @@ namespace CrucibleRestoration
             if (_hooksInstalled)
             {
                 SessionSafetyGate.RefreshViewSessionFromMainThread(_sessionTracker, _logBuffer);
+                if (BossRushAudioPolicy.ShouldInstall(_config, _sessionTracker.InRealm, _audioAttempted))
+                {
+                    _audioAttempted = true;
+                    BossRushAudio.Install(_logBuffer);
+                }
+                if (_audioAttempted) BossRushAudio.Update(_sessionTracker.InRealm, _logBuffer);
                 if ((_config.CoopDiagnostics || _config.CoalesceModifierOverflow) && _sessionTracker.InRealm)
                     EchoTrialHooks.PollModifierView();
                 if (_config.AllowMultiplayer && _config.AllowCoopReentry && _config.DropEchoBag)
@@ -98,14 +107,21 @@ namespace CrucibleRestoration
             FlushLogs();
         }
 
+        public override void OnLateUpdate()
+        {
+            if (_hooksInstalled) EchoTrialHooks.LateUpdateBrokenVow();
+        }
+
         public override void OnApplicationQuit()
         {
             try
             {
                 _hooksInstalled = false;
+                FlushLogs(256);
+                if (_audioAttempted) BossRushAudio.Shutdown(_logBuffer);
                 _sessionTracker.ExitToMenu();
                 EchoTrialHooks.UninstallOnQuit();
-                FlushLogs();
+                FlushLogs(256);
             }
             finally
             {
@@ -179,12 +195,12 @@ namespace CrucibleRestoration
             }
         }
 
-        private void FlushLogs()
+        private void FlushLogs(int maxItems = 64)
         {
             _logBuffer.Flush(
                 msg => LoggerInstance.Msg(msg),
                 msg => LoggerInstance.Warning(msg),
-                msg => LoggerInstance.Error(msg));
+                msg => LoggerInstance.Error(msg), maxItems);
         }
 
         private static string ReadBuildStamp()

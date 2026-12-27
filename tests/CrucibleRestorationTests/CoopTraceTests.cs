@@ -85,6 +85,10 @@ namespace CrucibleRestorationTests
         [InlineData("[coop-entry] frame=246 hero=4 index=-1 floor=0 chunk=0 spawn=0 decision=MissingFloor")]
         [InlineData("[pulse] frame=211 active=2 connected=2")]
         [InlineData("[disconnect] reason=InvalidSaveData")]
+        [InlineData("[coop-runtime] requested=81 active=81 recovery=False entrance=False")]
+        [InlineData("[coop-runtime] requested=144 active=unknown recovery=True entrance=False")]
+        [InlineData("[coop-runtime] requested=4096 active=4096 recovery=True entrance=True")]
+        [InlineData("[hooks] installed=Partial")]
         public void KnownShapesAreAccepted(string value)
         {
             Assert.True(CoopTraceFormat.Valid(value));
@@ -99,6 +103,15 @@ namespace CrucibleRestorationTests
         [InlineData("[coop-boons] frame=403 hero=4 index=7 initialized=True ready=False player=private")]
         [InlineData(Entry + " path=untrusted")]
         [InlineData("[disconnect] reason=AnythingElse")]
+        [InlineData("[coop-runtime] requested=80 active=81 recovery=True entrance=True")]
+        [InlineData("[coop-runtime] requested=081 active=81 recovery=True entrance=True")]
+        [InlineData("[coop-runtime] requested=4097 active=81 recovery=True entrance=True")]
+        [InlineData("[coop-runtime] requested=4096 active=4097 recovery=True entrance=True")]
+        [InlineData("[coop-runtime] requested=4096 active=0 recovery=True entrance=True")]
+        [InlineData("[coop-runtime] requested=unknown active=unknown recovery=True entrance=True")]
+        [InlineData("[coop-runtime] requested=4096 active=4096 recovery=1 entrance=True")]
+        [InlineData("[coop-runtime] requested=4096 active=4096 recovery=True entrance=True user=private")]
+        [InlineData("[hooks] installed=Partial note=private")]
         [InlineData("[addons] interop=private barge=none others=0")]
         [InlineData(Rules + " dropEchoBag=True")]
         [InlineData(Rules + " food=True noPenalties=True reentry=True dropEchoBag=private")]
@@ -133,6 +146,34 @@ namespace CrucibleRestorationTests
             Assert.False(CoopTraceFormat.Valid(Entry.Replace("floor=55", "floor=" + "7656119" + new string('9', 10))));
             Assert.False(CoopTraceFormat.Valid(Entry + new string('z', 50000)));
             Assert.False(CoopTraceFormat.Valid("[boss-room] frame=2 index=1 nugget=" + "7656119" + new string('7', 10)));
+        }
+
+        [Fact]
+        public void PartialRuntimeSurvivesRecorderAndFilteredPeerImport()
+        {
+            var folder = Path.Combine(Path.GetTempPath(), "EchoRuntime-" + Guid.NewGuid().ToString("N"));
+            var config = new EchoTrialConfig { AllowMultiplayer = true, CoopDiagnostics = true };
+            var status = new CoopRuntimeStatus(4096, 81, false, true);
+            using var capture = CoopRecorder.Start(config, "", folder, null, EngineSignalTests.Boot, EngineSignalTests.Boot);
+            try
+            {
+                var buffer = new DiagnosticLogBuffer { Recorder = capture };
+                buffer.EnqueueInfo(status.FormatLogLine());
+                capture.Record("[hooks] installed=Partial");
+                capture.Dispose();
+                var local = CoopReport.Load(capture.FileName, false);
+                var peer = CoopReport.Read(new StringReader(local.Export()));
+                Assert.Equal(status.FormatLogLine(), peer.Find("[coop-runtime]"));
+                Assert.Equal("[hooks] installed=Partial", peer.Find("[hooks]"));
+                Assert.Contains("退出恢复未就绪", peer.Summary());
+                Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(local, peer).Describe());
+            }
+            finally
+            {
+                capture.Dispose();
+                if (capture.FileName != null) File.Delete(capture.FileName);
+                if (Directory.Exists(folder)) Directory.Delete(folder);
+            }
         }
 
         [Fact]

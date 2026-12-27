@@ -10,6 +10,62 @@ namespace CrucibleRestorationTests
         private const long First = CoopTrialPolicy.FirstPlaylist;
 
         [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void InPlaceRevivalRequiresALockedSharedRushButNotPoolReentry(bool reentry)
+        {
+            var shared = Shared(true, 2, 2, reentry);
+            foreach (TrialPhase phase in System.Enum.GetValues<TrialPhase>())
+                Assert.Equal(phase == TrialPhase.Locked, CoopTrialPolicy.AllowBossRescue(shared, phase, Key, Source));
+
+            Assert.False(CoopTrialPolicy.AllowBossRescue(Shared(false, 2, 2), TrialPhase.Locked, Key, Source));
+            Assert.False(CoopTrialPolicy.AllowBossRescue(shared with { IsCoop = false }, TrialPhase.Locked, Key, Source));
+            Assert.False(CoopTrialPolicy.AllowBossRescue(shared, TrialPhase.Locked, Key, First));
+            Assert.False(CoopTrialPolicy.AllowBossRescue(shared, TrialPhase.Locked, QuestGateEvaluator.Step011Unlock1stTrial, Source));
+            Assert.False(CoopTrialPolicy.AllowBossRescue(shared, TrialPhase.Locked, 0, 0));
+        }
+
+        [Fact]
+        public void RevivedHeroKeepsOnlyTheirCurrentFightInTheReusedArena()
+        {
+            for (int floor = 0; floor <= BossRushPolicy.LastRoom; floor++)
+            {
+                var room = BossRushPolicy.Room(floor);
+                long spawn = BossRushPolicy.Spawn(floor);
+                for (int completed = -1; completed <= BossRushPolicy.LastRoom; completed++)
+                {
+                    bool expected = floor is >= 1 and <= 7 && completed == floor - 1;
+                    Assert.Equal(expected, BossRushRoomPolicy.IsRescueRoom(floor, completed, room.Floor, room.Chunk, spawn));
+                }
+                Assert.False(BossRushRoomPolicy.IsRescueRoom(floor, floor - 1, 0, room.Chunk, spawn));
+                Assert.False(BossRushRoomPolicy.IsRescueRoom(floor, floor - 1, room.Floor, 0, spawn));
+                Assert.False(BossRushRoomPolicy.IsRescueRoom(floor, floor - 1, room.Floor, room.Chunk, 0));
+            }
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(4)]
+        [InlineData(5)]
+        [InlineData(6)]
+        [InlineData(7)]
+        public void RescueRequiresTheSameFightEvenWhenBothPlayersAreOnBossC(int downedFloor)
+        {
+            for (int allyFloor = 1; allyFloor <= BossRushPolicy.LastRoom; allyFloor++)
+            {
+                var room = BossRushPolicy.Room(allyFloor);
+                long spawn = BossRushPolicy.Spawn(allyFloor);
+                Assert.Equal(downedFloor == allyFloor, BossRushRoomPolicy.IsRescueRoom(
+                    allyFloor, allyFloor - 1, room.Floor, room.Chunk, spawn, downedFloor));
+                // Matching positions alone cannot qualify a peer still transferring.
+                Assert.False(BossRushRoomPolicy.IsRescueRoom(
+                    downedFloor, downedFloor, room.Floor, room.Chunk, spawn, downedFloor));
+            }
+        }
+
+        [Theory]
         [InlineData(TrialPhase.Open)]
         [InlineData(TrialPhase.Locked)]
         public void PoolPositionCanResolveEntranceBeforeTheFirstFight(TrialPhase phase)

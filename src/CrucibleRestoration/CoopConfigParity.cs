@@ -1,8 +1,33 @@
 using System;
 using System.Globalization;
+using CrucibleRestoration.Diagnostics;
 
 namespace CrucibleRestoration
 {
+    // One installation survives multiple realms. Never use this diagnostic
+    // snapshot to make peer-local decisions about a running simulation.
+    internal sealed class CoopRuntimeStatus
+    {
+        internal readonly int RequestedCap;
+        internal readonly int? ActiveCap;
+        internal readonly bool RecoveryReady;
+        internal readonly bool EntranceReady;
+
+        internal CoopRuntimeStatus(int requestedCap, int? activeCap, bool recoveryReady, bool entranceReady)
+        {
+            RequestedCap = requestedCap;
+            ActiveCap = activeCap;
+            RecoveryReady = recoveryReady;
+            EntranceReady = entranceReady;
+        }
+
+        internal bool Ready => ActiveCap == RequestedCap && RecoveryReady && EntranceReady;
+        internal string Active => ActiveCap?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
+
+        internal string FormatLogLine() => FormattableString.Invariant(
+            $"[coop-runtime] requested={RequestedCap} active={Active} recovery={RecoveryReady} entrance={EntranceReady}");
+    }
+
     public readonly record struct CoopConfigParityInfo(string Hash, string Flags)
     {
         public string FormatLogLine() => $"[coop] parity={Hash} flags=({Flags})";
@@ -19,9 +44,19 @@ namespace CrucibleRestoration
         private const uint FnvPrime = 16777619u;
         private const string SchemaPrefix = "coop-parity-v1|";
 
-        public static CoopConfigParityInfo Compute(EchoTrialConfig config)
+        public static CoopConfigParityInfo Compute(EchoTrialConfig config) => ComputeFlags(config, null);
+
+        internal static CoopConfigParityInfo ComputeRuntime(EchoTrialConfig config, CoopRuntimeStatus runtime) =>
+            ComputeFlags(config, runtime ?? new CoopRuntimeStatus(config?.HeroModifierCap ?? ModifierCapPolicy.DefaultRaisedCap,
+                null, false, false));
+
+        private static CoopConfigParityInfo ComputeFlags(EchoTrialConfig config, CoopRuntimeStatus runtime)
         {
             var cfg = config ?? EchoTrialConfig.CreateDefault();
+            string cap = cfg.HeroModifierCap == ModifierCapPolicy.VanillaCap ? "" : $" modCap={cfg.HeroModifierCap}";
+            if (runtime != null && (!runtime.Ready || runtime.RequestedCap != cfg.HeroModifierCap))
+                cap = $" modCap={runtime.Active} requestedCap={runtime.RequestedCap}" +
+                      $" recovery={Bit(runtime.RecoveryReady)} entranceStreaming={Bit(runtime.EntranceReady)}";
             string flags =
                 $"mp={Bit(cfg.AllowMultiplayer)} " +
                 $"t1={Bit(cfg.UnlockTrial1)} " +
@@ -36,7 +71,7 @@ namespace CrucibleRestoration
                 $"bag={Bit(cfg.DropEchoBag)} " +
                 $"boons={Bit(cfg.KeepEchoBoons)}" +
                 (cfg.StoryEntrance ? " story=1" : "") +
-                (cfg.DirectAltarBloodSacrifice ? " directSacrifice=1" : "");
+                (cfg.DirectAltarBloodSacrifice ? " directSacrifice=1" : "") + cap;
 
             uint hash = Fnv1a32(SchemaPrefix);
             hash = Fnv1a32(flags, hash);

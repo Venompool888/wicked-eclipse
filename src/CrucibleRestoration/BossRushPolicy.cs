@@ -15,11 +15,12 @@ namespace CrucibleRestoration
         internal const long EntranceChunk = 2273908412218907354L;
         internal const long ReturnPoint = 641656453459156268L; // Nearest spawn to bowl two in this build.
         internal const int LastRoom = 8;
+        internal const long HuskEntityDataGuid = 1937790481213108903L;
 
         internal static long BossNugget(int index) => index switch
         {
             1 => 738488087421578882L,  // Warrick
-            2 => 4168046500656966451L, // Bloated Warrick
+            2 => 4168046500656966451L, // Wallowing Husk (bloatedWarrickBossFight)
             3 => 1895530167724632230L, // Darak
             4 => 4088593489119459626L, // Plagued Darak
             5 => 347037536032162506L,  // Riven Twins

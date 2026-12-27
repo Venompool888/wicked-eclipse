@@ -1,18 +1,18 @@
 # *Spoken & Unspoken* Story Entrance & Subtitles
 
-Applies to **No Rest for the Wicked Open Beta (Build 27653031)** and **Crucible Restoration 1.0.0** (formerly `EchoTrialRestoration`).
+Applies to **No Rest for the Wicked Open Beta (Build 27653031)** and **Crucible Restoration 1.1.0** (formerly `EchoTrialRestoration`).
 
 Starting with **1.0.0**, `CrucibleRestoration` removes all `MelonPreferences.cfg` entries: the *Spoken & Unspoken* story entrance, the 7 Elsa marketplace lines, the 135 Crucible & cutscene subtitles, shared-realm co-op, Trial 1, Trial 2 (Boss Rush), and legacy in-realm pool entry are all built in and active automatically. Fresh installs write no `[CrucibleRestoration]` or `[EchoTrialRestoration]` section, and stale entries from older configs are completely ignored.
 
 > **Upgrade note**: When upgrading from `EchoTrialRestoration`, delete old `Mods\EchoTrialRestoration.dll` before installing `Mods\CrucibleRestoration.dll` to avoid double-loading conflicts.
 
-In co-op, every player simply needs the same DLL build. After entering a shared realm, verify `[coop] parity` and `story=1` in the MelonLoader log.
+In co-op, compare the `Build:` line in each player’s startup log. After entering a shared realm, verify `[coop] parity=` and `story=1` in the MelonLoader log.
 
 > Quest steps and world events (Elsa marketplace talk, guard admission, blood sacrifice door opening, Atrium Elsa talk) are stored natively in the shared realm save. Once one player completes and saves them, other players running the same mod version entering that realm later automatically inherit the unlocked state.
 
 ## Playthrough route
 
-1. On a world that has not entered the Atrium yet, complete *Sanctum* and speak to Elsa in the marketplace. Verify *Spoken & Unspoken* appears in the quest log pointing to the Atrium.
+1. On a world that has not entered the Atrium yet, complete *Sanctum* and speak to Elsa in the marketplace. If you have already progressed to the late game, you can still meet her there to start this quest. Verify *Spoken & Unspoken* appears in the quest log pointing to the Atrium.
 2. Visit Orum's Masonry near the graveyard. Check the locked notice on the door first, then speak with guard Montain until he recognizes the Cerim and admits you.
 3. Interact with the door again and verify the entry prompt and native teleport arrive in the Atrium without requiring repair materials.
 4. Talk to Elsa in the Atrium before performing the blood sacrifice. Watch the door-opening cutscene, activate the Atrium whisper, wait for the statue reveal, and talk to Elsa again. Afterwards, Trial 1, Trial 2 (Boss Rush), and the Seneschal Shop become available (Trial 3 and Trial 4 stay locked).
@@ -22,7 +22,7 @@ In co-op, every player simply needs the same DLL build. After entering a shared 
 
 Open Beta hides and clears the `LocalizedMessage` entries for Elsa's 4 initial marketplace lines and 3 repeat lines. Three still retain native voice events in `Packages/Voice.pck`, while the other four are stripped Open Beta slots.
 
-Always active in `1.0.0` via an optional client-side presentation Prefix on `TimelineActionView.OnStartView` (failure logs a warning without affecting core hooks; zero embedded audio, zero game file edits, zero Quantum simulation changes):
+Version `1.1.0` enables an optional client-side prefix on `TimelineActionView.OnStartView`. It uses existing game audio and leaves game files and the Quantum simulation unchanged. If setup fails, the mod logs a warning and keeps the core hooks active.
 
 - **3 native-voice lines**: `EndGame_Line4` (Event `3682985441`), `Retalk_Line2` (Event `3659293234`), and `Retalk_Line3` (Event `3250213289`) restore official multilingual subtitles and unhide the lines while keeping native `Voice.pck` recordings.
 - **4 restored slots**: `EndGame_Line1`–`Line3` and `Retalk_Line1` restore official multilingual subtitles and route `LocalizedMessage.AudioEvent` to preserved Elsa voice events in `Voice.pck` (`3167023188`, `2239352428`, `3961206956`, `568164079`).
@@ -30,7 +30,7 @@ Always active in `1.0.0` via an optional client-side presentation Prefix on `Tim
 
 ## Crucible & cutscene subtitles (135 lines)
 
-Always active in `1.0.0` via an optional `SubtitleAnimator.OnStartPlayback` Prefix (failure logs a warning without affecting core hooks):
+Version `1.1.0` enables an optional prefix on `SubtitleAnimator.OnStartPlayback`. If setup fails, the mod logs a warning and keeps the core hooks active.
 
 - **Coverage**: embeds `src/CrucibleRestoration/Resources/crucible_subtitles.json` to restore **135** stripped `HiddenInThisBuild = true` lines (114 Elsa, 15 Roan, 6 Seneschal) covering the door/opening, statue reveal, shop & first death, Trial 1, defeating Echo Knight, overheard/group talks, and cutscenes. Zero overlap with the 7 marketplace lines above.
 - **12 languages**: preserves official `en`, `fr`, `it`, `de`, `es`, `pt_br`, `zh_tw`, `zh_cn`, `ko`, `ru`, `ja`, and `pl` (`tr` empty → native English fallback). Existing non-empty fields on original objects take priority (`MergeLocale`).

@@ -8,6 +8,36 @@ namespace CrucibleRestoration
     internal readonly record struct ReentryMember(
         int Character, bool InRun, bool Alive, bool InTransit, int Floor, int Completed, bool Started);
 
+    // Captures the active DirectorSystem.OnHeroRespawned dispatch on the current thread so
+    // EndRunAndLeaveInstancedRealm receives the exact RespawnInfo without hooking the 8-byte
+    // InfiniteDungeonDirector.OnHeroRespawned tail-jump stub.
+    internal readonly record struct HeroRespawnScope(IntPtr FramePointer, ulong HeroRaw, int RespawnInfo, bool Active)
+    {
+        // Suspend before touching the frame. Even a nested dispatch whose
+        // arguments cannot be read must shadow the caller until its finalizer.
+        internal static HeroRespawnScope Suspend(ref HeroRespawnScope current)
+        {
+            var previous = current;
+            current = default;
+            return previous;
+        }
+
+        internal static HeroRespawnScope Enter(IntPtr framePointer, ulong heroRaw, int respawnInfo) =>
+            framePointer != IntPtr.Zero && heroRaw != 0 ? new(framePointer, heroRaw, respawnInfo, true) : default;
+
+        internal bool TryMatch(IntPtr framePointer, ulong heroRaw, out int respawnInfo)
+        {
+            if (Active && FramePointer == framePointer && HeroRaw == heroRaw)
+            {
+                respawnInfo = RespawnInfo;
+                return true;
+            }
+
+            respawnInfo = 0;
+            return false;
+        }
+    }
+
     internal static class CoopReentryPolicy
     {
         internal static bool ShowReturnHint(long pool, bool canInteract, ReentryDecision decision) =>

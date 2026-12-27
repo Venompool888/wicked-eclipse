@@ -99,5 +99,21 @@ namespace CrucibleRestorationTests
             Assert.True(p.View(7, start with { Floor = 2 }).Dump);
             Assert.True(p.View(7, start with { Floor = 2, Count = 75 }).Dump);
         }
+
+        [Fact]
+        public void SupportsRaisedModifierCapacity4096()
+        {
+            var policy = new ModifierTracePolicy(ModifierCapPolicy.DefaultRaisedCap);
+            Assert.Equal(4096, policy.Capacity);
+            Assert.Equal(4087, policy.Near);
+            Assert.Equal(4096, new ModifierTracePolicy(4097).Capacity);
+            Assert.False(ModifierTracePolicy.IsRejected(81, true, policy.Capacity));
+            Assert.True(ModifierTracePolicy.IsRejected(4096, true, policy.Capacity));
+            Assert.False(policy.Add(0, 1, 4086, false, 3, false).Dump);
+            Assert.True(policy.Add(0, 1, 4087, false, 3, false).Dump);
+            Assert.True(policy.Add(1, 1, 4096, false, 3, false).Dump);
+            Assert.True(policy.Add(2, 1, 4096, true, 3, false).Dump);
+            Assert.Equal((0, 1), policy.DrainCounts(1000));
+        }
     }
 }

@@ -28,7 +28,7 @@ namespace CrucibleRestorationTests
         [InlineData(TrialPhase.Generating, First, Playlist, false)]
         [InlineData(TrialPhase.Resetting, First, Playlist, false)]
         [InlineData(TrialPhase.Finished, First, Playlist, false)]
-        public void OnlyTheCurrentSharedFirstTrialUsesBossRescue(TrialPhase phase, long statue, long source, bool expected)
+        public void EchoKnightRescueRequiresTheMatchingSharedTrial(TrialPhase phase, long statue, long source, bool expected)
         {
             foreach (bool reentry in new[] { true, false })
             {

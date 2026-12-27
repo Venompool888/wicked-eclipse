@@ -19,16 +19,19 @@ namespace CrucibleRestoration
         private static void PrefixHeroDeath(Frame __0, EntityRef __1, ref Damage __2, out TrialFall __state)
         {
             __state = default;
-            if (!_installed || __0 == null || !__0.IsVerified || !__1.IsValid) return;
+            if (!_installed) return;
             try
             {
+                if (__0 == null || !__0.IsVerified || !__1.IsValid) return;
                 var source = __2.Proxy.m_anonymousProxies;
                 bool fall = (source & AnonymousProxyTypeFlags.Fall) != 0;
                 bool zone = (source & AnonymousProxyTypeFlags.KillZone) != 0;
                 bool bounds = (source & AnonymousProxyTypeFlags.Environment) != 0 &&
                     (__2.Flags & DamageFlags.InstaKill) != 0;
                 bool drown = (source & AnonymousProxyTypeFlags.Drown) != 0;
-                if (drown || !(fall || zone || bounds) || !IsSharedFirstRun(__0)) return;
+                if (drown || !(fall || zone || bounds)) return;
+                long playlist = SharedRescuePlaylist(__0);
+                if (playlist == 0) return;
 
                 var owner = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(__0, __1);
                 if (!owner.IsValid || !RuntimeCharacterDataAPI.FindAllActiveCharacters(__0).Has(owner) ||
@@ -42,11 +45,13 @@ namespace CrucibleRestoration
                 if (history == null || !TrialFallPolicy.IsFall(fall, zone, bounds, history.IsSwimming, airborne)) return;
 
                 int completed = roster[slot].CompletedFloors;
-                if (!TryLedge(__0, owner, completed, hero.Position, history.LastSafeGroundedPosition, out __state) &&
-                    !TryLedge(__0, owner, completed, hero.Position, history.PreviousSafeGroundedPosition, out __state))
+                if (!TryLedge(__0, owner, completed, hero.Position, history.LastSafeGroundedPosition, out var ledge) &&
+                    !TryLedge(__0, owner, completed, hero.Position, history.PreviousSafeGroundedPosition, out ledge))
                     return;
 
-                if (!TryPlaceForRescue(__0, __1, __state)) return;
+                // Only trial one needs a fallback position for echo recovery.
+                if (playlist == CoopTrialPolicy.FirstPlaylist) __state = ledge;
+                if (!TryPlaceForRescue(__0, __1, playlist, completed, ledge)) return;
                 // HeroData tests KillZone independently of ShouldForceRespawn.
                 // Only a successfully relocated fighter can take the downed path.
                 if (zone)
@@ -54,7 +59,7 @@ namespace CrucibleRestoration
                     __state = __state with { RestoreKillZone = true };
                     __2.Proxy.m_anonymousProxies &= ~AnonymousProxyTypeFlags.KillZone;
                 }
-                _logBuffer?.EnqueueInfo($"[coop-rescue] frame={__0.Number} floor={__state.Floor} safeGround=True");
+                _logBuffer?.EnqueueInfo($"[coop-rescue] frame={__0.Number} floor={ledge.Floor} safeGround=True");
             }
             catch (Exception ex) { RecordHookFailure(_rescueBreaker, ex); }
         }
@@ -69,11 +74,11 @@ namespace CrucibleRestoration
 
         // SetActiveResurrectionState uses the body to find a free spot, clear
         // falling velocity and sync the interaction trigger. Move it beforehand.
-        private static bool TryPlaceForRescue(Frame frame, EntityRef entity, TrialFall ledge)
+        private static bool TryPlaceForRescue(Frame frame, EntityRef entity, long playlist, int completed, TrialFall ledge)
         {
-            if (!frame.IsVerified || !TryGetEchoKnightFight(frame, entity, out var fighters) ||
-                !fighters.Has(ledge.Owner) || !IsEchoKnightFloor(frame, ledge.Floor) ||
-                !HasRescuingPeer(frame, ledge.Owner, fighters, ledge.Floor)) return false;
+            if (!frame.IsVerified || !TryGetRescueRoster(frame, entity, playlist, out var fighters) ||
+                !fighters.Has(ledge.Owner) || !IsRescueFloor(frame, playlist, completed, ledge.Floor) ||
+                !HasRescuingPeer(frame, ledge.Owner, fighters, playlist, ledge.Floor)) return false;
             // TryReadHero already checked both component bits and native sizes.
             int heroIndex = ResolveComponentIndex<HeroComponent>(ref _heroComponentIndex);
             int transformIndex = ResolveComponentIndex<TransformComponent>(ref _transformComponentIndex);
@@ -128,12 +133,12 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixHeroDeath(Frame __0, EntityRef __1, TrialFall __state)
         {
-            if (!_installed || !_config.AllowCoopReentry || !RecoveryEnabled ||
-                __0 == null || !__0.IsVerified || !__1.IsValid) return;
+            if (!_installed || !_config.AllowCoopReentry || !RecoveryEnabled) return;
             if (__state.Floor > 0)
             {
                 try
                 {
+                    if (__0 == null || !__0.IsVerified || !__1.IsValid) return;
                     int index = ResolveComponentIndex<HeroComponent>(ref _heroComponentIndex);
                     var hero = index < 0 ? null : (HeroComponent*)__0.GetPointer(__1, index, EcsAccess.Write);
                     if (hero != null && hero->CharacterReference == __state.Owner)

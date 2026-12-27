@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\CrucibleRestoration\BossRush*Policy.cs" Link="Source\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\CrucibleRestoration\BrokenVow*Policy.cs" Link="Source\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\CrucibleRestoration\EchoTrialConfig.cs" Link="Source\EchoTrialConfig.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\QuestGateEvaluator.cs" Link="Source\QuestGateEvaluator.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\SpokenMarketDialogueCatalog.cs" Link="Source\SpokenMarketDialogueCatalog.cs" />
@@ -30,6 +31,7 @@
     <Compile Include="..\..\src\CrucibleRestoration\DirectSacrificePolicy.cs" Link="Source\DirectSacrificePolicy.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\FoodHudScope.cs" Link="Source\FoodHudScope.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\CoopTrialPolicy.cs" Link="Source\CoopTrialPolicy.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\StreamingNodeLayout.cs" Link="Source\StreamingNodeLayout.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\CoopConfigParity.cs" Link="Source\CoopConfigParity.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\TrialEnemyPolicy.cs" Link="Source\TrialEnemyPolicy.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\CoopReentryPolicy.cs" Link="Source\CoopReentryPolicy.cs" />

@@ -1,7 +1,6 @@
 using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Il2CppInterop.Runtime;
 using Il2CppPhoton.Deterministic;
 using Il2CppQuantum;
@@ -21,24 +20,15 @@ namespace CrucibleRestoration
             var field = typeof(AiCoordinatorSystem).GetField(lookup, BindingFlags.Static | BindingFlags.NonPublic);
             if (field?.GetValue(null) is not IntPtr pointer || pointer == IntPtr.Zero ||
                 sizeof(FPVector3) != 24 || sizeof(EntityRef) != 8 ||
-                !LeapField<LeapAttackInstanceData>(nameof(LeapAttackInstanceData.TargetPosition), 0x30) ||
-                !LeapField<LeapAttackInstanceData>(nameof(LeapAttackInstanceData.TargetPositionDirectly), 0x70) ||
-                !LeapField<AiCoordinatorComponent>(nameof(AiCoordinatorComponent.StaticData), 0x60))
+                !MatchesUnboxedField<LeapAttackInstanceData>(nameof(LeapAttackInstanceData.TargetPosition), 0x30) ||
+                !MatchesUnboxedField<LeapAttackInstanceData>(nameof(LeapAttackInstanceData.TargetPositionDirectly), 0x70) ||
+                !MatchesUnboxedField<AiCoordinatorComponent>(nameof(AiCoordinatorComponent.StaticData), 0x60))
                 throw new InvalidOperationException("Incompatible OpenBeta leap layout or coordinator lookup.");
             _findCoordinator = pointer;
             // 27653031, unique 0x3A285EC. The successful return stores all three
             // coordinates at +0x30..+0x47 before the first action update.
             PatchRequired(harmony, typeof(LeapAttackData), "Execute", new[] { typeof(Frame), typeof(EntityRef) },
                 typeof(bool), postfix: nameof(PostfixWarrickLeap));
-        }
-
-        private static bool LeapField<T>(string name, int offset) where T : struct
-        {
-            RuntimeHelpers.RunClassConstructor(typeof(T).TypeHandle);
-            IntPtr klass = Il2CppClassPointerStore<T>.NativeClassPtr;
-            if (!ComponentSizeMatches(klass, Unsafe.SizeOf<T>()) || Marshal.OffsetOf<T>(name).ToInt64() != offset) return false;
-            var field = IL2CPP.il2cpp_class_get_field_from_name(klass, name);
-            return field != IntPtr.Zero && IL2CPP.il2cpp_field_get_offset(field) == offset + 16;
         }
 
         private static long CoordinatorForLeap(Frame frame, EntityRef actor)

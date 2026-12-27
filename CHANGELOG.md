@@ -1,5 +1,27 @@
 # Changelog
 
+## Crucible Restoration 1.1.0 — 2026-12-28
+
+### Boss Rush
+
+- Broken Vow and Bulwark now fight as separate bosses when the shield detaches. Each has its own health and stagger bars. Either can die first. Defeat both to unlock the reward room.
+- Broken Vow’s body uses 125% of the on-foot Echo Knight’s health, damage, poise damage and defense, armor, block and knockback resistance, and status buildup threshold at the same level, difficulty, offering and party size. Bulwark retains its own tuning. See the [encounter guide](docs/boss-rush.md) for the multipliers.
+- Restored additional attacks and counters, corrected shield attachment and claw timing, and improved cloth alignment.
+- The Wallowing Husk now shows the correct name and a single boss health bar. Enemies and summons no longer drop Crucible Traces in Trial 2. Breakable objects can still drop them.
+
+### Co-op and stability
+
+- Improved simultaneous pool entry, respawn handling and room transitions. Teammates in the same Boss Rush fight can revive each other, and revived players can return to the starting point with the group after a clear.
+- Restored Elsa’s marketplace appearance for players further along in the story.
+- Increased the hero modifier limit from 81 to 4,096 when initialization succeeds. The `[coop-runtime]` log reports the active limit and startup status.
+- Extended audio protection throughout trials on matching Build 27657695 game and audio modules. Invalid playback requests are skipped, which can leave some sounds missing.
+
+### Installation and verification
+
+Replace `Mods/CrucibleRestoration.dll` on every client. Remove any legacy `EchoTrialRestoration.dll`. No configuration changes are needed.
+
+The public Release build compiled without warnings or errors. All 918 managed tests passed. These tests cover the plugin’s logic and do not exercise live multiplayer or the native audio thread.
+
 ## Crucible Restoration 1.0.0 — 2026-12-27
 
 First public zero-config release for **No Rest for the Wicked Open Beta (Build 27653031)**, renamed from `EchoTrialRestoration` to `CrucibleRestoration` (`CrucibleRestoration.dll`).

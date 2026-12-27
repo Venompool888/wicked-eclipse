@@ -26,6 +26,46 @@ namespace CrucibleRestorationTests
         };
 
         [Fact]
+        public void ConfirmedRuntimeKeepsThePublishedParityAndSurvivesRealmSwitches()
+        {
+            var cfg = BaselineCoop();
+            var runtime = new CoopRuntimeStatus(4096, 4096, true, true);
+            var tracker = new SessionLifecycleTracker { Runtime = runtime };
+            Assert.True(runtime.Ready);
+            Assert.Equal("[coop-runtime] requested=4096 active=4096 recovery=True entrance=True", runtime.FormatLogLine());
+            Assert.Equal(CoopConfigParity.Compute(cfg), CoopConfigParity.ComputeRuntime(cfg, tracker.Runtime));
+            tracker.ExitToMenu();
+            tracker.EnterRealm();
+            Assert.Same(runtime, tracker.Runtime);
+        }
+
+        [Theory]
+        [InlineData(81, true, true, "modCap=81")]
+        [InlineData(null, true, true, "modCap=unknown")]
+        [InlineData(4096, false, true, "recovery=0")]
+        [InlineData(4096, true, false, "entranceStreaming=0")]
+        public void SameConfigurationDoesNotHideFailedRuntimeSetup(int? active, bool recovery, bool entrance, string flag)
+        {
+            var cfg = BaselineCoop();
+            var runtime = new CoopRuntimeStatus(4096, active, recovery, entrance);
+            var observed = CoopConfigParity.ComputeRuntime(cfg.Cooperative, runtime);
+            Assert.False(runtime.Ready);
+            Assert.Contains(flag, observed.Flags);
+            Assert.NotEqual(CoopConfigParity.Compute(cfg).Hash, observed.Hash);
+            if (active != 4096) Assert.DoesNotContain("modCap=4096", observed.Flags);
+            Assert.Equal(4096, cfg.HeroModifierCap);
+        }
+
+        [Fact]
+        public void MissingRuntimeSnapshotIsNotAConfirmation()
+        {
+            var cfg = BaselineCoop();
+            var unknown = CoopConfigParity.ComputeRuntime(cfg, null);
+            Assert.Contains("modCap=unknown", unknown.Flags);
+            Assert.NotEqual(CoopConfigParity.Compute(cfg).Hash, unknown.Hash);
+        }
+
+        [Fact]
         public void HashIsDeterministicUppercaseEightHexAndMatchesCooperativeSnapshot()
         {
             var a = CoopConfigParity.Compute(BaselineCoop());
@@ -38,7 +78,7 @@ namespace CrucibleRestorationTests
             Assert.Equal(a, def);
             Assert.Matches(new Regex(@"\A[0-9A-F]{8}\z"), a.Hash);
             Assert.Equal(
-                "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1",
+                "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1 modCap=4096",
                 a.Flags);
             Assert.Equal($"[coop] parity={a.Hash} flags=({a.Flags})", a.FormatLogLine());
 
@@ -136,9 +176,17 @@ namespace CrucibleRestorationTests
                     DisableStageModifierChoices = true, UnlockAtriumAccess = true, UnlockBloodDoor = true,
                     UnlockSeneschalShop = true, DropEchoBag = true, KeepEchoBoons = false
                 }),
+                ("HeroModifierCap", new EchoTrialConfig
+                {
+                    AllowMultiplayer = true, UnlockTrial1 = true, DisableContentInstancing = true,
+                    UnlockTrial2 = true, AllowCoopReentry = true, RestoreFoodHealingAndDisableTraceHeal = true,
+                    DisableStageModifierChoices = true, UnlockAtriumAccess = true, UnlockBloodDoor = true,
+                    UnlockSeneschalShop = true, DropEchoBag = true, KeepEchoBoons = true,
+                    HeroModifierCap = ModifierCapPolicy.VanillaCap
+                }),
             };
 
-            Assert.Equal(12, variants.Length);
+            Assert.Equal(13, variants.Length);
             foreach (var (name, cfg) in variants)
             {
                 var info = CoopConfigParity.Compute(cfg);

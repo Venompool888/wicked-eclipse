@@ -64,6 +64,7 @@ namespace CrucibleRestoration
         private static HookCircuitBreaker _rescueBreaker;
         private static HookCircuitBreaker _atriumBreaker;
         private static HookCircuitBreaker _conditionBreaker;
+        private static HookCircuitBreaker _elsaProximityBreaker;
         private static HookCircuitBreaker _marketDialogueBreaker;
         private static HookCircuitBreaker _questCompleteBreaker;
         private static HookCircuitBreaker _vendorStockBreaker;
@@ -77,10 +78,10 @@ namespace CrucibleRestoration
         private static HookCircuitBreaker _cruciblePluginNativeBreaker;
         private static HookCircuitBreaker _foodBagNativeBreaker;
 
-        private static bool? _originalMasonryLevel1Unavailable;
         private static long _lastDiagnosticHitTick;
         private static int _actionComponentIndex = -1;
         private static int _teamComponentIndex = -1;
+        private static int _interactableComponentIndex = -1;
         private static IntPtr _tryGetComponentSetMethod;
 
         internal static bool Installed => _installed;
@@ -152,23 +153,26 @@ namespace CrucibleRestoration
                     InstallBossRushRooms(harmony);
                     InstallWarrickLeap(harmony);
                     if (_config.HookBossRushCoop) InstallBossRushCoop(harmony);
-                    // 27653031, unique 0xB59078. Core runs before PublishBars.
-                    try
-                    {
-                        PatchRequired(harmony, typeof(BossStatsView), "UpdateHudCore",
-                            new[] { typeof(Frame), typeof(float), typeof(EntityRef) }, typeof(void),
-                            postfix: nameof(PostfixBrokenVowHud));
-                    }
-                    catch (Exception ex)
-                    {
-                        _logBuffer.EnqueueWarning($"[boss-hud] Optional HUD unavailable ({ex.GetType().Name})");
-                    }
+                    InstallBossRushDrops(harmony);
+                    InstallBrokenVowComplete(harmony);
+                    InstallBrokenVowStats(harmony);
+                    InstallBrokenVowShieldClaw(harmony);
+                    InstallBossRushHud(harmony);
                 }
 
                 if (_config.AllowMultiplayer || BossRushPolicy.Enabled(_config))
                 {
                     if (_config.AllowMultiplayer)
                     {
+                        // 27653031: unique 0x3A7C1B0. EnterCrucible inherits this update.
+                        if (sizeof(InteractionInstanceData) != 0x38 || sizeof(EntityRef) != 8 ||
+                            !MatchesUnboxedField<InteractionInstanceData>(
+                                nameof(InteractionInstanceData.InteractableEntityRef), 0x30))
+                            throw new InvalidOperationException("Incompatible OpenBeta pool interaction layout.");
+                        PatchRequired(harmony, typeof(TeleportToLocationActionData), "Update",
+                            new[] { typeof(Frame), typeof(EntityRef), typeof(Il2CppPhoton.Deterministic.FP) },
+                            typeof(void), prefix: nameof(PrefixPoolDiveUpdate));
+
                         // The director's OnPlayerDied signal can precede both the
                         // LastDeathPosition write and the native rescue trigger.
                         PatchRequired(harmony, typeof(HeroData), "OnCharacterDied",
@@ -184,10 +188,18 @@ namespace CrucibleRestoration
                         PatchRequired(harmony, typeof(ResurrectActionData), "CanInteract",
                             new[] { typeof(Frame), typeof(EntityRef), typeof(EntityRef) }, typeof(bool),
                             postfix: nameof(PostfixCanRescue));
-                        PatchRequired(harmony, typeof(InfiniteDungeonDirector), "OnHeroRespawned",
+                        // InfiniteDungeonDirector.OnHeroRespawned is an 8-byte tail-jump stub directly
+                        // before OnPlayerDied (27657695 RVA 0x3B9271C -> 0x3B907C0). Capture RespawnInfo
+                        // in DirectorSystem.OnHeroRespawned (unique RVA 0x3D1F7F8, 534B .pdata) and hook
+                        // EndRunAndLeaveInstancedRealm (unique RVA 0x3B907C0, 176B .pdata) directly.
+                        PatchRequired(harmony, typeof(Il2CppQuantum.Director.DirectorSystem), "OnHeroRespawned",
                             new[] { typeof(Frame), typeof(EntityRef), typeof(RespawnInfo) }, typeof(void),
-                            prefix: nameof(PrefixTrialHeroRespawned),
-                            postfix: _config.AllowCoopReentry && RecoveryEnabled ? nameof(PostfixTrialRespawn) : null);
+                            prefix: nameof(PrefixDirectorHeroRespawned),
+                            finalizer: nameof(FinalizerDirectorHeroRespawned));
+                        PatchRequired(harmony, typeof(InfiniteDungeonDirector), "EndRunAndLeaveInstancedRealm",
+                            new[] { typeof(Frame), typeof(EntityRef) }, typeof(void),
+                            prefix: nameof(PrefixTrialEndRunOnRespawn),
+                            postfix: _config.AllowCoopReentry && RecoveryEnabled ? nameof(PostfixTrialEndRunOnRespawn) : null);
                     }
                     if (_config.AllowMultiplayer && (_config.AllowCoopReentry || BossRushPolicy.Enabled(_config)))
                     {
@@ -248,13 +260,23 @@ namespace CrucibleRestoration
                 }
 
                 // 2. Atrium access (danosProjectOrumMasonry -> level1 streaming nugget)
-                PatchRequired(
-                    harmony,
-                    typeof(ActivitySystem),
-                    "UpdateStreamingNodeStates",
-                    new[] { typeof(Frame) },
-                    typeof(void),
-                    postfix: nameof(PostfixUpdateStreamingNodeStates));
+                // Resolve the full entrance layout before a verified frame can
+                // write the exterior without being able to check the floor.
+                bool entranceReady = false;
+                try
+                {
+                    StreamingPayloadBridge.InitializeEntrance();
+                    entranceReady = true;
+                }
+                catch (Exception error)
+                {
+                    _logBuffer.EnqueueError($"[atrium] Streaming bindings unavailable, entrance left native ({error.Message}).");
+                }
+                if (entranceReady)
+                {
+                    PatchRequired(harmony, typeof(ActivitySystem), "UpdateStreamingNodeStates",
+                        new[] { typeof(Frame) }, typeof(void), postfix: nameof(PostfixUpdateStreamingNodeStates));
+                }
 
                 // 3. Quest step gates (QuestAPI + QuantumConditionQuestStepState)
                 if (EchoTrialPolicy.ShouldInstallAllRoadsLeadConditionHook(_config))
@@ -270,6 +292,7 @@ namespace CrucibleRestoration
 
                 if (_config.StoryEntrance)
                 {
+                    InstallElsaProximityHooks(harmony);
                     InstallMarketDialogueHook(harmony);
                     InstallCrucibleDialogueHook(harmony);
                 }
@@ -518,16 +541,30 @@ namespace CrucibleRestoration
 
                 // NativeHooks for ValueType-this / ref-Il2CppValueType targets unsafe for Harmony
                 InstallNativeHooks();
-                if (_config.CoopDiagnostics) InstallModifierTrace();
+                int? activeCap = ModifierCapPatch.Install(_config, _logBuffer);
+                _modifierRecoveryReady = false;
+                if (activeCap.HasValue)
+                {
+                    InstallModifierRecovery(harmony);
+                    if (_config.CoopDiagnostics) InstallModifierTrace();
+                }
                 if (_config.CoalesceModifierOverflow) InstallModifierOverflowGuard(harmony);
 
+                var runtime = new CoopRuntimeStatus(_config.HeroModifierCap, activeCap, _modifierRecoveryReady, entranceReady);
+                _sessionTracker.Runtime = runtime;
+                _logBuffer.EnqueueInfo(runtime.FormatLogLine());
+                _logBuffer.EnqueueInfo(runtime.Ready
+                    ? "[hooks] All OpenBeta CrucibleRestoration Harmony + NativeHook detours installed cleanly."
+                    : "[hooks] Partial installation: check [coop-runtime] before joining a shared realm.");
+                if (!runtime.Ready)
+                    _logBuffer.EnqueueError("[coop] Trial setup incomplete. Check [coop-runtime] on both peers before playing.");
                 _harmony = harmony;
                 _installed = true;
-                _logBuffer.EnqueueInfo("[hooks] All OpenBeta CrucibleRestoration Harmony + NativeHook detours installed cleanly.");
             }
             catch
             {
                 _installed = false;
+                ModifierCapPatch.Uninstall(_logBuffer);
                 DetachNativeHooks();
                 try { harmony.UnpatchSelf(); } catch { }
                 throw;
@@ -537,6 +574,9 @@ namespace CrucibleRestoration
         internal static void ResetForSessionExit()
         {
             ResetModifierTrace();
+            ResetBrokenVowComplete();
+            ResetBrokenVowStats();
+            ResetBrokenVowShieldClaw();
             ResetBossRushHud();
             EchoBagView.Clear();
             _recoveryBreaker?.Reset();
@@ -547,17 +587,21 @@ namespace CrucibleRestoration
             ForgetPlaylist();
             Volatile.Write(ref _actionComponentIndex, -1);
             Volatile.Write(ref _teamComponentIndex, -1);
+            Volatile.Write(ref _interactableComponentIndex, -1);
             Volatile.Write(ref _heroComponentIndex, -1);
             Volatile.Write(ref _healthComponentIndex, -1);
             Volatile.Write(ref _transformComponentIndex, -1);
             Volatile.Write(ref _movementIndex, -1);
             Volatile.Write(ref _controllerIndex, -1);
             Volatile.Write(ref _levelComponentIndex, -1);
+            Volatile.Write(ref _classComponentIndex, -1);
             Volatile.Write(ref _roomWarnings, 0);
+            _modifierRecoveryBreaker?.Reset();
             _poolBreaker?.Reset();
             _rescueBreaker?.Reset();
             _atriumBreaker?.Reset();
             _conditionBreaker?.Reset();
+            _elsaProximityBreaker?.Reset();
             RestoreAndClearMarketDialogueState();
             _questCompleteBreaker?.Reset();
             _vendorStockBreaker?.Reset();
@@ -570,26 +614,18 @@ namespace CrucibleRestoration
             _traceHealBlockBreaker?.Reset();
             _cruciblePluginNativeBreaker?.Reset();
             _foodBagNativeBreaker?.Reset();
-
-            try
-            {
-                IResourceManager manager = RuntimeAssetResolutionContext.s_activeContext?.TryCast<IResourceManager>();
-                if (manager != null)
-                {
-                    RestoreUpgradeDirectorAssetIfNeeded(manager);
-                }
-            }
-            catch
-            {
-                // Best-effort restore during menu transition; never throw on exit.
-            }
         }
 
         internal static void UninstallOnQuit()
         {
             _installed = false;
+            ClearBrokenVowHudOwner();
+            ResetBrokenVowComplete();
+            ResetBrokenVowStats();
+            ResetBrokenVowShieldClaw();
             EchoBagView.Clear();
             RestoreAndClearMarketDialogueState();
+            ModifierCapPatch.Uninstall(_logBuffer);
             DetachNativeHooks();
             PatchOwner harmony = _harmony;
             _harmony = null;
@@ -609,6 +645,7 @@ namespace CrucibleRestoration
             _enemyBreaker = new HookCircuitBreaker("TrialEnemyScaling", maxErrors, rateMs);
             _atriumBreaker = new HookCircuitBreaker("AtriumStreaming", maxErrors, rateMs);
             _conditionBreaker = new HookCircuitBreaker("ConditionPassed", maxErrors, rateMs);
+            _elsaProximityBreaker = new HookCircuitBreaker("ElsaProximity", maxErrors, rateMs);
             _marketDialogueBreaker = new HookCircuitBreaker("MarketDialoguePresentation", maxErrors, rateMs);
             _questCompleteBreaker = new HookCircuitBreaker("QuestStepComplete", maxErrors, rateMs);
             _vendorStockBreaker = new HookCircuitBreaker("VendorOfferingsStock", maxErrors, rateMs);
@@ -621,6 +658,7 @@ namespace CrucibleRestoration
             _traceHealBlockBreaker = new HookCircuitBreaker("TraceHealBlock", maxErrors, rateMs);
             _cruciblePluginNativeBreaker = new HookCircuitBreaker("CruciblePluginWantsActionNative", maxErrors, rateMs);
             _foodBagNativeBreaker = new HookCircuitBreaker("CanUseFoodBagNative", maxErrors, rateMs);
+            _modifierRecoveryBreaker = new HookCircuitBreaker("ModifierRecovery", maxErrors, rateMs);
         }
 
         private static void ResolveNativeFieldOffsets()
@@ -725,7 +763,7 @@ namespace CrucibleRestoration
             _canUseFoodBagTrampoline = null;
         }
 
-        private static bool TryGetGameAssemblyRange(out ulong start, out ulong end)
+        internal static bool TryGetGameAssemblyRange(out ulong start, out ulong end)
         {
             start = 0;
             end = 0;
@@ -768,10 +806,20 @@ namespace CrucibleRestoration
             return fnPtr;
         }
 
+        private static bool MatchesUnboxedField<T>(string name, int offset) where T : struct
+        {
+            RuntimeHelpers.RunClassConstructor(typeof(T).TypeHandle);
+            IntPtr klass = Il2CppClassPointerStore<T>.NativeClassPtr;
+            if (!ComponentSizeMatches(klass, Unsafe.SizeOf<T>()) || Marshal.OffsetOf<T>(name).ToInt64() != offset) return false;
+            var field = IL2CPP.il2cpp_class_get_field_from_name(klass, name);
+            return field != IntPtr.Zero && IL2CPP.il2cpp_field_get_offset(field) == offset + 16;
+        }
+
         private static void PreloadMetadataAndHelpers()
         {
             RuntimeHelpers.RunClassConstructor(typeof(CrucibleEntrancePoolInteractableData).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(EnterCrucibleActionData).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(TeleportToLocationActionData).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(InfiniteDungeonGeneratedPlaylistEntry).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(WorldSpawnPointData).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(ActivitySystem).TypeHandle);
@@ -789,6 +837,8 @@ namespace CrucibleRestoration
                 RuntimeHelpers.RunClassConstructor(typeof(LegacyQuestAPI).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(InstanceDataStorageSystem).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(NpcInstanceData).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(NpcSpawnerData).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(InteractableComponent).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(NpcDialogInteractionControllerData).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(InteractionActionData).TypeHandle);
             }
@@ -822,10 +872,16 @@ namespace CrucibleRestoration
             RuntimeHelpers.RunClassConstructor(typeof(EquipmentComponent).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(ActionComponent).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(TeamComponent).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(ClassComponent).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(CharacterClassTraitData).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(AssetRefCharacterClassTraitData).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(ModifierSystem).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(HeroComponentExtension).TypeHandle);
             if (_config.AllowMultiplayer)
             {
                 RuntimeHelpers.RunClassConstructor(typeof(BossBattleAPI).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(BossBattleDirector).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(Il2CppQuantum.Director.DirectorSystem).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(ResurrectActionData).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(HeroComponent).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(HeroData).TypeHandle);
@@ -855,11 +911,31 @@ namespace CrucibleRestoration
                 RuntimeHelpers.PrepareMethod(typeof(EchoTrialHooks)
                     .GetMethod(nameof(PrefixShowPoolHint), BindingFlags.NonPublic | BindingFlags.Static).MethodHandle);
             }
+            if (BossRushPolicy.Enabled(_config))
+            {
+                RuntimeHelpers.RunClassConstructor(typeof(InitializeContentSystem).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(BossBattleDirectorStrategyData).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(GenericBossAiControllerData).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(ExecutionerData).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(ExecutionerInstanceData).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(NpcSpawnerComponent).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(BossStatsView).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(PoiseComponent).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(SingleBossHealthBarStrategy).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(MultipleHealthBarsForMultipleBossesStrategy).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(BossBarsState).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(LocalizationSystem).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(LocStr).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(ExecutionerView).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(ExecutionerShieldView).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(CharacterView).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(GenericNpcEntityView).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(Il2CppMoon.MoonAnimator).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(Il2CppMoon.ClipAnimation).TypeHandle);
+            }
             RuntimeHelpers.RunClassConstructor(typeof(Il2CppQuantum.Core.FrameBase).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(ComponentSet).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(ComponentTypeId).TypeHandle);
-            RuntimeHelpers.RunClassConstructor(typeof(VendorUpgradeActivityDirectorStrategyData).TypeHandle);
-            RuntimeHelpers.RunClassConstructor(typeof(VendorUpgradeActivityDirectorStrategyData.UpgradeLevel).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(BasePayload).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(Il2CppSystem.Nullable<BasePayload>).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(Il2CppSystem.Nullable<ulong>).TypeHandle);
@@ -874,14 +950,17 @@ namespace CrucibleRestoration
                 nameof(FinalizerPoolInteract),
                 nameof(PostfixPoolCanInteract),
                 nameof(PrefixEnterCrucible),
+                nameof(PrefixPoolDiveUpdate),
                 nameof(PrefixBeginFloorChange),
                 nameof(PostfixShouldForceRespawn),
                 nameof(PostfixCanRescue),
-                nameof(PrefixTrialHeroRespawned),
+                nameof(PrefixDirectorHeroRespawned),
+                nameof(FinalizerDirectorHeroRespawned),
+                nameof(PrefixTrialEndRunOnRespawn),
                 nameof(PrefixHeroDeath),
                 nameof(PostfixHeroDeath),
                 nameof(FinalizerHeroDeath),
-                nameof(PostfixTrialRespawn),
+                nameof(PostfixTrialEndRunOnRespawn),
                 nameof(PostfixTrialRecoveryUpdate),
                 nameof(PrefixFirstFloorAward),
                 nameof(PostfixEnemyHealth),
@@ -893,6 +972,8 @@ namespace CrucibleRestoration
                 nameof(PostfixTrialUpdateStreaming),
                 nameof(PostfixUpdateStreamingNodeStates),
                 nameof(PrefixElsaPrerequisite),
+                nameof(PrefixDisableElsaDespawnProximity),
+                nameof(PrefixDisableElsaSpawnProximity),
                 nameof(PrefixConditionPassedInternal),
                 nameof(PrefixIsQuestStepCompleteRef),
                 nameof(PrefixIsQuestStepCompleteObj),
@@ -922,6 +1003,8 @@ namespace CrucibleRestoration
                 nameof(PrefixBlockCrucibleUIHelperRequestHeal),
                 nameof(PostfixCrucibleBoonScreenShow),
                 nameof(PrefixModifierOverflowError),
+                nameof(PrefixRestoreCharacterModifiers),
+                nameof(PostfixRestoreCharacterModifiers),
                 nameof(DetourCrucibleWantsToPerformAction),
                 nameof(DetourCanUseFoodBag),
                 nameof(PrefixMakeCrucibleOfferingExecute),
@@ -930,6 +1013,8 @@ namespace CrucibleRestoration
             foreach (string name in helperNames)
             {
                 if (name == nameof(PrefixElsaPrerequisite) && !EchoTrialPolicy.ShouldInstallAllRoadsLeadConditionHook(_config)) continue;
+                if ((name == nameof(PrefixDisableElsaDespawnProximity) ||
+                     name == nameof(PrefixDisableElsaSpawnProximity)) && !_config.StoryEntrance) continue;
                 if ((name == nameof(PrefixAltarInteract) ||
                      name == nameof(PostfixAltarCanInteract) ||
                      name == nameof(PrefixMakeCrucibleOfferingExecute)) &&
@@ -964,13 +1049,13 @@ namespace CrucibleRestoration
 
             HarmonyMethod prefixMethod = prefix == null
                 ? null
-                : new HarmonyMethod(typeof(EchoTrialHooks).GetMethod(prefix, BindingFlags.NonPublic | BindingFlags.Static));
+                : new HarmonyMethod(PrepareHookHandler(prefix));
             HarmonyMethod postfixMethod = postfix == null
                 ? null
-                : new HarmonyMethod(typeof(EchoTrialHooks).GetMethod(postfix, BindingFlags.NonPublic | BindingFlags.Static));
+                : new HarmonyMethod(PrepareHookHandler(postfix));
             HarmonyMethod finalizerMethod = finalizer == null
                 ? null
-                : new HarmonyMethod(typeof(EchoTrialHooks).GetMethod(finalizer, BindingFlags.NonPublic | BindingFlags.Static));
+                : new HarmonyMethod(PrepareHookHandler(finalizer));
 
             harmony.Patch(target, prefix: prefixMethod, postfix: postfixMethod, finalizer: finalizerMethod);
 
@@ -992,6 +1077,14 @@ namespace CrucibleRestoration
             {
                 throw new InvalidOperationException($"Harmony patch did not register for {targetType.FullName}.{methodName}");
             }
+        }
+
+        private static MethodInfo PrepareHookHandler(string methodName)
+        {
+            MethodInfo method = typeof(EchoTrialHooks).GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Static)
+                ?? throw new MissingMethodException(typeof(EchoTrialHooks).FullName, methodName);
+            RuntimeHelpers.PrepareMethod(method.MethodHandle);
+            return method;
         }
 
         // ------------------------------------------------------------------
@@ -1190,9 +1283,38 @@ namespace CrucibleRestoration
             return false;
         }
 
+        // Starting the room can unload the pool while a peer is still diving.
+        // Native Update uses this ref only for facing before the timed transfer.
+        // Its None branch still advances the animation and fires the usual trigger.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PrefixPoolDiveUpdate(TeleportToLocationActionData __instance, Frame __0, EntityRef __1)
+        {
+            if (!_installed || __instance == null || __0 == null) return;
+            try
+            {
+                long action = __instance.Guid.Value;
+                if (action != CoopTrialPolicy.EnterRunAction || !__0.Exists(__1)) return;
+                var policy = SessionSafetyGate.ResolveFrame(__0, _config);
+                if (!policy.IsCoop) return;
+                long source = InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value;
+                var data = __instance.GetOwnInstanceData<InteractionInstanceData>(__0, __1);
+                if (data == null) return;
+                var target = data->InteractableEntityRef;
+                if (!CoopTrialPolicy.ShouldDetachDiveTarget(policy, source, action, target.Raw, __0.Exists(target))) return;
+
+                // Frame-owned state only. A prediction rollback restores its own
+                // target, and the verified replay tests the full entity version again.
+                data->InteractableEntityRef = EntityRef.None;
+                if (__0.IsVerified)
+                    _logBuffer?.EnqueueInfo($"[coop-dive] frame={__0.Number} hero={__1.Index} clearedStaleTarget={target.Index}");
+            }
+            catch (Exception ex) { RecordHookFailure(_poolBreaker, ex); }
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixUpdateGenerating(Frame __0)
         {
+            if (_installed && __0 != null) BossRushAudio.OnTransition(__0);
             try
             {
                 if (!_installed || __0 == null || !__0.IsVerified || !Resolve(__0).IsCoop || SelectedTrial(__0) == 0) return;
@@ -1252,6 +1374,7 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixTrialUpdateStreaming(Frame __0, bool __1)
         {
+            if (_installed && __0 != null && __1) BossRushAudio.OnTransition(__0);
             if (_installed && __0 != null && BossRushPolicy.Enabled(_config) && __0.IsVerified)
                 MaintainBossRushRoom(__0);
             if (!_installed || __0 == null || !__1) return;
@@ -1303,25 +1426,11 @@ namespace CrucibleRestoration
                 EchoTrialConfig cfg = decision.Config;
                 bool allowed = decision.CanApplyCore(_atriumBreaker.CanExecute);
 
-                IResourceManager manager = __0.Context.ResourceManager;
                 var progress = allowed && cfg.StoryEntrance ? ReadSpokenEntrance(__0) : default;
-                if (!EchoTrialPolicy.ShouldUnlockAtriumAccess(cfg, allowed, progress))
-                {
-                    RestoreUpgradeDirectorAssetIfNeeded(manager);
-                    return;
-                }
+                if (!EchoTrialPolicy.ShouldUnlockAtriumAccess(cfg, allowed, progress)) return;
 
-                // Keep the persistent vendor upgrade rules native online. Only the
-                // existing first-level entrance payload is needed for the atrium.
-                if (EchoTrialPolicy.ShouldMutateOrumMasonryDirector(cfg, decision))
-                {
-                    TryClearOrumMasonryUnavailable(manager);
-                }
-                else
-                {
-                    RestoreUpgradeDirectorAssetIfNeeded(manager);
-                }
-
+                // Only request content for this verified frame. Never modify a
+                // vendor upgrade asset that survives a solo-to-shared transition.
                 EnsureMasonryExteriorEntrance(__0, cfg, decision);
                 EnsureMasonryFloorFissure(__0);
             }
@@ -1364,41 +1473,6 @@ namespace CrucibleRestoration
             }
         }
 
-        private static void TryClearOrumMasonryUnavailable(IResourceManager manager)
-        {
-            VendorUpgradeActivityDirectorStrategyData dir = manager
-                .GetAsset((AssetGuid)EchoTrialPolicy.OrumMasonryUpgradeDirectorGuid)?
-                .TryCast<VendorUpgradeActivityDirectorStrategyData>();
-            if (dir == null || dir.UpgradeLevels == null || dir.UpgradeLevels.Length == 0) return;
-
-            var lvl0 = dir.UpgradeLevels[0];
-            if (lvl0 == null) return;
-            if (!_originalMasonryLevel1Unavailable.HasValue)
-            {
-                _originalMasonryLevel1Unavailable = lvl0.IsUnavailable;
-            }
-            if (lvl0.IsUnavailable)
-            {
-                lvl0.IsUnavailable = false;
-                dir.UpgradeLevels[0] = lvl0;
-            }
-        }
-
-        private static void RestoreUpgradeDirectorAssetIfNeeded(IResourceManager manager)
-        {
-            if (!_originalMasonryLevel1Unavailable.HasValue) return;
-            VendorUpgradeActivityDirectorStrategyData dir = manager?
-                .GetAsset((AssetGuid)EchoTrialPolicy.OrumMasonryUpgradeDirectorGuid)?
-                .TryCast<VendorUpgradeActivityDirectorStrategyData>();
-            if (dir == null || dir.UpgradeLevels == null || dir.UpgradeLevels.Length == 0) return;
-            var lvl0 = dir.UpgradeLevels[0];
-            if (lvl0 != null && lvl0.IsUnavailable != _originalMasonryLevel1Unavailable.Value)
-            {
-                lvl0.IsUnavailable = _originalMasonryLevel1Unavailable.Value;
-                dir.UpgradeLevels[0] = lvl0;
-            }
-        }
-
         // ------------------------------------------------------------------
         // 3. Quest step gates
         // ------------------------------------------------------------------
@@ -1413,10 +1487,12 @@ namespace CrucibleRestoration
             try
             {
                 if (__instance == null || __0 == null) return true;
+                long stepGuid = __instance.Step.Id.Value;
+                if (!QuestGateEvaluator.IsCrucibleStepGuid(stepGuid)) return true;
+
                 var policy = Resolve(__0);
                 if (!policy.CanApplyCore(_conditionBreaker.CanExecute)) return true;
                 EchoTrialConfig cfg = policy.Config;
-                long stepGuid = __instance.Step.Id.Value;
                 int expectedState = (int)__instance.State;
                 bool invert = __instance.Invert;
 
@@ -1445,7 +1521,9 @@ namespace CrucibleRestoration
             try
             {
                 if (__0 == null) return true;
-                return HandleIsQuestStepComplete(__0, __1.Id.Value, ref __result);
+                long stepGuid = __1.Id.Value;
+                if (!QuestGateEvaluator.IsCrucibleStepGuid(stepGuid)) return true;
+                return HandleIsQuestStepComplete(__0, stepGuid, ref __result);
             }
             catch (Exception ex)
             {
@@ -1464,7 +1542,9 @@ namespace CrucibleRestoration
             try
             {
                 if (__0 == null || __1 == null) return true;
-                return HandleIsQuestStepComplete(__0, __1.AssetId.Id.Value, ref __result);
+                long stepGuid = __1.AssetId.Id.Value;
+                if (!QuestGateEvaluator.IsCrucibleStepGuid(stepGuid)) return true;
+                return HandleIsQuestStepComplete(__0, stepGuid, ref __result);
             }
             catch (Exception ex)
             {
@@ -1475,6 +1555,7 @@ namespace CrucibleRestoration
 
         private static bool HandleIsQuestStepComplete(Frame frame, long stepGuid, ref bool result)
         {
+            if (!QuestGateEvaluator.IsCrucibleStepGuid(stepGuid)) return true;
             var policy = Resolve(frame);
             if (!policy.CanApplyCore(_questCompleteBreaker.CanExecute)) return true;
             EchoTrialConfig cfg = policy.Config;
@@ -1593,9 +1674,15 @@ namespace CrucibleRestoration
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixAltarCanInteract(CrucibleAltarInteractableData __instance,
-            Frame __0, EntityRef __2, ref bool __result)
+            Frame __0, EntityRef __1, EntityRef __2, ref bool __result)
         {
-            if (!_installed || !__result || __instance == null || __0 == null) return;
+            if (!_installed || __instance == null || __0 == null) return;
+            if (!__result)
+            {
+                // CanInteract can fail before the dungeon exists. Do not query it here.
+                ReportAltarCheck(__0, __1, __2, null, false, false);
+                return;
+            }
             try
             {
                 var policy = Resolve(__0);
@@ -1610,10 +1697,31 @@ namespace CrucibleRestoration
                 {
                     __result = false;
                 }
+                if (DirectSacrificePolicy.IsConfiguredStatue(cfg, statueStep))
+                    ReportAltarCheck(__0, __1, __2, pending, encounter, __result, statueStep);
             }
             catch (Exception ex)
             {
                 RecordHookFailure(_directSacrificeBreaker, ex);
+            }
+        }
+
+        private static void ReportAltarCheck(Frame frame, EntityRef hero, EntityRef statue,
+            long? pending, bool encounter, bool allowed, long step = 0)
+        {
+            try
+            {
+                bool verified = frame.IsVerified;
+                if (_sessionTracker?.TryReportAltarCheck(statue.Index, verified, pending, encounter, hero.Index) != true) return;
+                string detail = pending.HasValue
+                    ? $"native=True step={step} pending={pending} encounter={encounter}"
+                    : "native=False";
+                _logBuffer?.EnqueueInfo($"[altar] frame={frame.Number} verified={verified} hero={hero.Index} " +
+                    $"entity={statue.Index} {detail} allowed={allowed}");
+            }
+            catch
+            {
+                // Logging must never trip the offering circuit breaker or alter the result.
             }
         }
 
@@ -2246,12 +2354,28 @@ namespace CrucibleRestoration
         // 7. Restore normal [F] food healing + HUD & disable Trace/Echo heal
         // ------------------------------------------------------------------
 
+        private static bool FoodBagHookInstalled =>
+            _canUseFoodBagHook != null &&
+            _canUseFoodBagHook.IsHooked &&
+            _canUseFoodBagTrampoline != null;
+
+        private static bool CanBlockTraceHeal(EchoTrialConfig cfg, bool isCoop) =>
+            EchoTrialPolicy.ShouldBlockTraceHeal(
+                cfg,
+                cfg != null,
+                FoodBagHookInstalled,
+                _foodBagNativeBreaker?.CanExecute == true,
+                _traceHealBlockBreaker?.CanExecute == true,
+                isCoop);
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static byte DetourCrucibleWantsToPerformAction(IntPtr self, IntPtr framePtr, IntPtr paramsPtr, IntPtr method)
         {
             var trampoline = _crucibleWantsActionTrampoline;
             if (!_installed ||
+                !FoodBagHookInstalled ||
                 _cruciblePluginNativeBreaker == null ||
+                _foodBagNativeBreaker == null ||
                 framePtr == IntPtr.Zero ||
                 paramsPtr == IntPtr.Zero)
             {
@@ -2264,8 +2388,10 @@ namespace CrucibleRestoration
                 Input* input = inputOff < 0 ? null : *(Input**)IntPtr.Add(paramsPtr, inputOff);
                 if (input != null && input->UseFoodBagItem.WasPressed)
                 {
-                    var cfg = SessionSafetyGate.ResolveTrialFrame(new Frame(framePtr), _config, _cruciblePluginNativeBreaker.CanExecute);
-                    if (EchoTrialPolicy.ShouldSuppressCruciblePluginAction(input->Interact.WasPressed, cfg, cfg != null))
+                    bool localReady = _cruciblePluginNativeBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
+                    var cfg = SessionSafetyGate.ResolveTrialFrame(new Frame(framePtr), _config, localReady, out bool isCoop);
+                    bool foodUnlockReady = FoodBagHookInstalled && (isCoop || _foodBagNativeBreaker.CanExecute);
+                    if (EchoTrialPolicy.ShouldSuppressCruciblePluginAction(input->Interact.WasPressed, cfg, cfg != null, foodUnlockReady))
                     {
                         return 0;
                     }
@@ -2288,6 +2414,7 @@ namespace CrucibleRestoration
             if (orig != 0) return 1;
 
             if (!_installed ||
+                !FoodBagHookInstalled ||
                 _foodBagNativeBreaker == null ||
                 self == null ||
                 framePtr == IntPtr.Zero)
@@ -2527,12 +2654,14 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixBlockCrucibleHealExecute(Frame __0, ref bool __result)
         {
-            if (!_installed || _traceHealBlockBreaker == null) return true;
+            if (!_installed || !FoodBagHookInstalled || _traceHealBlockBreaker == null || _foodBagNativeBreaker == null)
+                return true;
             try
             {
                 if (__0 == null) return true;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, _traceHealBlockBreaker.CanExecute);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
+                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, localReady, out bool isCoop);
+                if (!CanBlockTraceHeal(cfg, isCoop)) return true;
 
                 __result = false;
                 LogDiagnosticRateLimited(cfg, "[heal] Blocked CrucibleHealActionData.Execute.");
@@ -2548,12 +2677,14 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixBlockTryHealHeroWithTraces(Frame __0)
         {
-            if (!_installed || _traceHealBlockBreaker == null) return true;
+            if (!_installed || !FoodBagHookInstalled || _traceHealBlockBreaker == null || _foodBagNativeBreaker == null)
+                return true;
             try
             {
                 if (__0 == null) return true;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, _traceHealBlockBreaker.CanExecute);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
+                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, localReady, out bool isCoop);
+                if (!CanBlockTraceHeal(cfg, isCoop)) return true;
 
                 LogDiagnosticRateLimited(cfg, "[heal] Blocked InfiniteDungeonAPI.TryHealHeroWithTraces.");
                 return false;
@@ -2568,12 +2699,14 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixBlockCrucibleHealCommand(Frame __0)
         {
-            if (!_installed || _traceHealBlockBreaker == null) return true;
+            if (!_installed || !FoodBagHookInstalled || _traceHealBlockBreaker == null || _foodBagNativeBreaker == null)
+                return true;
             try
             {
                 if (__0 == null) return true;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, _traceHealBlockBreaker.CanExecute);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
+                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, localReady, out bool isCoop);
+                if (!CanBlockTraceHeal(cfg, isCoop)) return true;
 
                 LogDiagnosticRateLimited(cfg, "[heal] Blocked ExecuteRequestCrucibleHealPlayerCommand.");
                 return false;
@@ -2588,11 +2721,13 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixBlockCrucibleUIHelperRequestHeal()
         {
-            if (!_installed || _traceHealBlockBreaker == null || !_traceHealBlockBreaker.CanExecute) return true;
+            if (!_installed || !FoodBagHookInstalled || _traceHealBlockBreaker == null || _foodBagNativeBreaker == null || !_traceHealBlockBreaker.CanExecute)
+                return true;
             try
             {
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null))
+                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
+                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config, localReady, out bool isCoop);
+                if (!CanBlockTraceHeal(cfg, isCoop))
                 {
                     return true;
                 }
@@ -2610,12 +2745,14 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixCrucibleBoonScreenShow(CrucibleBoonScreen __instance)
         {
-            if (!_installed || _traceHealBlockBreaker == null || !_traceHealBlockBreaker.CanExecute) return;
+            if (!_installed || !FoodBagHookInstalled || _traceHealBlockBreaker == null || _foodBagNativeBreaker == null || !_traceHealBlockBreaker.CanExecute)
+                return;
             try
             {
                 if (__instance == null) return;
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null))
+                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
+                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config, localReady, out bool isCoop);
+                if (!CanBlockTraceHeal(cfg, isCoop))
                 {
                     return;
                 }
@@ -2641,14 +2778,14 @@ namespace CrucibleRestoration
             if (!report.ShouldLog) return;
             _logBuffer?.Recorder?.Fault(breaker == _poolBreaker ? "pool" : breaker == _atriumBreaker ? "atrium" :
                 breaker == _directSacrificeBreaker ? "offer" :
-                breaker == _questCompleteBreaker || breaker == _conditionBreaker ? "quest" : "other");
+                breaker == _questCompleteBreaker || breaker == _conditionBreaker || breaker == _elsaProximityBreaker ? "quest" : "other");
             if (report.JustTripped)
                 _logBuffer?.EnqueueError(_config.AllowMultiplayer &&
                     (breaker == _poolBreaker || breaker == _rescueBreaker || breaker == _recoveryBreaker || breaker == _atriumBreaker ||
                      breaker == _directSacrificeBreaker ||
-                     breaker == _enemyBreaker || breaker == _conditionBreaker || breaker == _questCompleteBreaker ||
+                     breaker == _enemyBreaker || breaker == _conditionBreaker || breaker == _elsaProximityBreaker || breaker == _questCompleteBreaker ||
                      breaker == _stageModifierBreaker || breaker == _seneschalRoomBreaker || breaker == _foodHealBreaker || breaker == _traceHealBlockBreaker ||
-                     breaker == _cruciblePluginNativeBreaker || breaker == _foodBagNativeBreaker)
+                     breaker == _cruciblePluginNativeBreaker || breaker == _foodBagNativeBreaker || breaker == _modifierRecoveryBreaker)
                     ? $"[coop] {breaker.HookName} reached its local error limit. Online checks retry per frame. Last error: {ex.GetType().Name}"
                     : report.Message);
             else

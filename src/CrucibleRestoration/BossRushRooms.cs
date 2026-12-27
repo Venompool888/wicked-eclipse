@@ -38,7 +38,8 @@ namespace CrucibleRestoration
             if (!_installed || __0 == null) return;
             try
             {
-                if (!__0.IsVerified || !IsBossRush(__0) || BossRushPolicy.BossNugget(__4) == 0) return;
+                if (!__0.IsVerified) return;
+                if (!IsBossRush(__0) || BossRushPolicy.BossNugget(__4) == 0) return;
                 long selected = SelectBossRoom(__0, __4);
                 if (selected == 0)
                     _logBuffer?.EnqueueWarning($"[boss-room] frame={__0.Number} index={__4} target unavailable");
@@ -79,7 +80,8 @@ namespace CrucibleRestoration
             if (!_installed || frame == null) return;
             try
             {
-                if (!frame.IsVerified || !IsBossRush(frame)) return;
+                if (!frame.IsVerified) return;
+                if (!IsBossRush(frame)) return;
                 int index = CurrentBossRoom(frame);
                 if (BossRushPolicy.BossNugget(index) != 0) SelectBossRoom(frame, index);
             }

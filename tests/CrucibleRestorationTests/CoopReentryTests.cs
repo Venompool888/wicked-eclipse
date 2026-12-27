@@ -265,5 +265,51 @@ namespace CrucibleRestorationTests
             var peer = Partner with { Floor = floor, Completed = completed, InTransit = moving };
             Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.FindSurvivor(1, deathFloor, new[] { peer }, out _));
         }
+
+        [Fact]
+        public void FailedNestedRespawnCannotBorrowTheOuterHerosRescue()
+        {
+            var frame = new System.IntPtr(17);
+            var current = HeroRespawnScope.Enter(frame, 42, 1);
+            var saved = HeroRespawnScope.Suspend(ref current);
+            // A failed native read returns before Enter, while the director still runs.
+            Assert.False(current.TryMatch(frame, 42, out _));
+            var interrupted = HeroRespawnScope.Suspend(ref current);
+            current = HeroRespawnScope.Enter(frame, 42, 2);
+            Assert.True(current.TryMatch(frame, 42, out int inner));
+            Assert.Equal(2, inner);
+            current = interrupted;
+            Assert.False(current.TryMatch(frame, 42, out _));
+            current = saved;
+            Assert.True(current.TryMatch(frame, 42, out int outer));
+            Assert.Equal(1, outer);
+        }
+
+        [Fact]
+        public void HeroRespawnScope_MatchesOnlyActiveFrameAndHeroAndSupportsNesting()
+        {
+            var frameA = new System.IntPtr(0x1000);
+            var frameB = new System.IntPtr(0x2000);
+
+            HeroRespawnScope empty = default;
+            Assert.False(empty.TryMatch(frameA, 42UL, out _));
+            Assert.False(HeroRespawnScope.Enter(System.IntPtr.Zero, 42UL, 2).TryMatch(System.IntPtr.Zero, 42UL, out _));
+            Assert.False(HeroRespawnScope.Enter(frameA, 0UL, 2).TryMatch(frameA, 0UL, out _));
+
+            var outer = HeroRespawnScope.Enter(frameA, 42UL, 1);
+            Assert.True(outer.TryMatch(frameA, 42UL, out int outerInfo));
+            Assert.Equal(1, outerInfo);
+            Assert.False(outer.TryMatch(frameB, 42UL, out _));
+            Assert.False(outer.TryMatch(frameA, 99UL, out _));
+
+            var inner = HeroRespawnScope.Enter(frameA, 99UL, 2);
+            Assert.True(inner.TryMatch(frameA, 99UL, out int innerInfo));
+            Assert.Equal(2, innerInfo);
+            Assert.False(inner.TryMatch(frameA, 42UL, out _));
+
+            // Restoring outer scope after inner finalizer resumes outer matching.
+            Assert.True(outer.TryMatch(frameA, 42UL, out outerInfo));
+            Assert.Equal(1, outerInfo);
+        }
     }
 }

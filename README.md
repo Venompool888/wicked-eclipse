@@ -4,13 +4,13 @@
 
 Unofficial MelonLoader mod restoring the **Crucible** experience in the limited-time **No Rest for the Wicked Open Beta (Build 27653031)**: the *Spoken & Unspoken* story entrance, 142 restored 12-language subtitles with voice, Trial 1 (Echo Trial), Trial 2 (Boss Rush), shared-realm co-op, and Echo/boon recovery — all packaged in a single zero-config DLL.
 
-> **Supported build**: **No Rest for the Wicked Open Beta (Steam Build 27653031, x64, Unity `6000.3.x`)** with **MelonLoader `0.7.x`**.
+> The **project baseline** is **No Rest for the Wicked Open Beta (Steam Build 27653031, x64, Unity `6000.3.x`)** with **MelonLoader `0.7.x`**.
 > The Open Beta is a limited-time test window (scheduled to close after **January 11**). For the retail Steam public build (**Build 22928553**), see [Wicked Unbound](https://github.com/Venompool888/wicked-unbound).
 
 ## Contents
 
 1. [Download & quick install](#download--quick-install)
-2. [What Crucible Restoration v1.0.0 restores](#what-crucible-restoration-v100-restores)
+2. [What Crucible Restoration v1.1.0 restores](#what-crucible-restoration-v110-restores)
 3. [Zero-config design](#zero-config-design)
 4. [Upgrading from EchoTrialRestoration](#upgrading-from-echotrialrestoration)
 5. [Multiplayer](#multiplayer)
@@ -27,11 +27,11 @@ Download **`CrucibleRestoration.dll`** from **[GitHub Releases](https://github.c
 3. Exit the game, delete any old `Mods\EchoTrialRestoration.dll`, and copy `CrucibleRestoration.dll` into `Mods\`.
 4. Launch the game — no configuration edits required.
 
-## What Crucible Restoration v1.0.0 restores
+## What Crucible Restoration v1.1.0 restores
 
 - ***Spoken & Unspoken* story entrance & Atrium restoration** ([guide](docs/spoken-and-unspoken.md))
   - Restores the full story sequence when the stripped `All Roads Lead` prerequisite is absent: Elsa marketplace meeting, guard Montain admission, Orum's Masonry outer door, and the interior floor fissure leading into the Crucible Atrium.
-  - Performs no save, quest, or coordinate writes; shared-realm quest progress persists natively for all players.
+  - Elsa can also appear after late-game story progression. The game saves shared-realm quest progress normally.
 - **142 restored 12-language subtitles & voice** ([details](docs/spoken-and-unspoken.md))
   - **7 Elsa marketplace lines**: 3 native `Voice.pck` recordings paired with restored official subtitles, plus 4 stripped slots restored with official subtitles and existing Elsa voice events.
   - **135 Crucible & cutscene subtitles** (`src/CrucibleRestoration/Resources/crucible_subtitles.json`): 114 Elsa, 15 Roan, and 6 Seneschal lines across 12 official languages (`en`, `fr`, `it`, `de`, `es`, `pt_br`, `zh_tw`, `zh_cn`, `ko`, `ru`, `ja`, `pl`; Turkish falls back to English via native lookup). Compatible with `nrfw_zh` community translations and preserves native audio timing and skip handling.
@@ -40,18 +40,20 @@ Download **`CrucibleRestoration.dll`** from **[GitHub Releases](https://github.c
   - Direct altar blood sacrifice (baseline Offering Level 1, skips the offering-item selection UI).
   - Restores food quick-slot & wheel healing while disabling Trace heal.
   - Disables Floor 2 / 4 / 6 / 8 purple debuff card choices while keeping Floor 10 reward chests, and disables the mid-run Seneschal room.
-  - Coalesces modifier overflow around the 81-modifier limit to avoid crashes.
   - Stocks the 4-tier offering vendor offline (quantity 5; disabled in shared realms so native payment rules apply).
   - Scales offline Trial 1 regular enemy and boss max HP & outgoing damage to **75%**.
 - **Trial 2 (Boss Rush)** ([guide](docs/boss-rush.md))
-  - Unlocks the 7-boss sequence (**Warrick → Plagued Warrick → Darak → Plagued Darak → Riven Twins → Spider Horse Knight → Broken Vow**) followed by the reward chest room. (Trial 3 and Trial 4 remain locked.)
-  - Fixes Warrick Phase 2 fixed-point leap landing and Broken Vow boss HUD binding/naming.
+  - Unlocks the 7-boss sequence (**Warrick → Wallowing Husk → Darak → Plagued Darak → Riven Twins → Echo Knight → Broken Vow & Bulwark**) followed by the reward chest room. (Trial 3 and Trial 4 remain locked.)
+  - Warrick’s scripted leap lands inside the arena. The Wallowing Husk uses its own name and a single boss bar. Enemies no longer drop Crucible Traces in this trial. Breakable objects can still drop them.
+  - Broken Vow’s health, damage and resistance stats are **125% of the Echo Knight’s on-foot values** under the same conditions. Attack multipliers and mitigation still affect damage per hit. Bulwark keeps its own stats and gains a separate health bar when detached. Defeat both to advance.
 - **Shared-realm co-op & Echo recovery** ([guide](docs/echo-recovery.md))
-  - Shared-realm multiplayer is enabled out of the box; matchmaking and instanced realms remain safely gated, and shared realms **always** use native enemy HP & damage.
+  - Revive a teammate in the same Boss Rush fight and return to the starting point together after clearing the room.
   - Repeated co-op pool re-entry while a teammate survives inside the trial.
   - Echo Knight abyss-fall ledge rescue back onto the last safe ledge.
   - Golden **Echo Bag** drop on death (owner-only pickup after re-entering the same floor) and **Echo Boon** + stack recovery on pool re-entry.
-  - Deterministic `[coop] parity=` config hash logging on realm entry for peer verification.
+- **Runtime improvements**
+  - Raises the hero modifier limit from 81 to 4,096 when the patch initializes successfully. This helps preserve equipment and trait effects with many active modifiers.
+  - On matching Build `27657695` game and audio modules, the audio guard skips invalid playback requests throughout both trials. Some sounds may be absent. If the modules differ, the guard stays off.
 
 ## Zero-config design
 
@@ -59,12 +61,12 @@ Starting with **`1.0.0`**, `CrucibleRestoration` has **zero `MelonPreferences.cf
 
 - Fresh installs write no `[CrucibleRestoration]` or `[EchoTrialRestoration]` section to `UserData/MelonPreferences.cfg`.
 - Stale `[EchoTrialRestoration]` or `[CrucibleRestoration]` entries left over from earlier builds are completely ignored.
-- All release defaults are built in and immutable, so players need no manual tuning and co-op peers cannot drift on settings.
+- All settings are built in. Players do not need to edit any files.
 - Background local diagnostic recording (`CoopDiagnostics` / `DiagnosticLogging`) is disabled in release builds; standard tags (`[boss-room]`, `[boss-level]`, `[boss-leap]`, `[boss-hud]`, `[coop]`) still appear in the normal MelonLoader log.
 
 ## Upgrading from EchoTrialRestoration
 
-Earlier builds were named `EchoTrialRestoration.dll`. When upgrading to `CrucibleRestoration v1.0.0`:
+Before upgrading to `CrucibleRestoration v1.1.0`, check for an older copy named `EchoTrialRestoration.dll`.
 
 1. Close the game.
 2. **Delete `Mods\EchoTrialRestoration.dll`** to prevent double-loading conflicts.
@@ -73,9 +75,9 @@ Earlier builds were named `EchoTrialRestoration.dll`. When upgrading to `Crucibl
 
 ## Multiplayer
 
-- Every player in a shared realm must install the **same `CrucibleRestoration.dll` build**. Compare the `Build:` and `[coop] parity=` lines in each MelonLoader startup log.
+- Every player in a shared realm must install the **same `CrucibleRestoration.dll` build**. Compare `Build:` in each startup log, then `[coop] parity=` after joining the realm. Check `[coop-runtime]` for the active modifier limit and initialization status if the values differ.
 - Matchmaking and instanced realms are intentionally gated out.
-- Shared realms always enforce native enemy HP & damage and disable offline-only vendor offering restocks.
+- Shared realms use native Trial 1 enemy HP and damage. The offline 75% rule and vendor restocks stay off. Boss Rush uses the same final encounter tuning in solo and co-op, with native party scaling.
 
 ## Building from source
 
@@ -104,7 +106,7 @@ Output DLL: `src/CrucibleRestoration/bin/Release/CrucibleRestoration.dll`.
 | [Spoken & Unspoken](docs/spoken-and-unspoken.md) | Story route, marketplace dialogue, 135 Crucible/cutscene subtitles, Atrium nodes |
 | [Trial 2 Boss Rush](docs/boss-rush.md) | 7-boss room table, co-op acceptance checks, log tags |
 | [Echo recovery & enemy scaling](docs/echo-recovery.md) | Golden Echo Bag, abyss-fall rescue, boon recovery, offline vs shared-realm scaling |
-| [Changelog](CHANGELOG.md) | Release notes for `1.0.0` |
+| [Changelog](CHANGELOG.md) | Release notes for `1.1.0` |
 
 ## License & disclaimer
 

@@ -48,6 +48,8 @@ namespace CrucibleRestoration.Diagnostics
                     interop = CoopTraceFormat.SafeVersion(body.Substring("OpenBetaInteropFix v".Length));
                 else if (body.StartsWith("Barge & Return Restoration v", StringComparison.Ordinal))
                     barge = CoopTraceFormat.SafeVersion(body.Substring("Barge & Return Restoration v".Length));
+                if (body.StartsWith("[WARNING] ", StringComparison.Ordinal)) body = body.Substring("[WARNING] ".Length);
+                else if (body.StartsWith("[ERROR] ", StringComparison.Ordinal)) body = body.Substring("[ERROR] ".Length);
                 if (body.StartsWith(Prefix, StringComparison.Ordinal))
                     body = body.Substring(Prefix.Length);
                 else if (body.StartsWith(LegacyPrefix, StringComparison.Ordinal))
@@ -100,9 +102,11 @@ namespace CrucibleRestoration.Diagnostics
                 }
                 else if ((m = OldRoster.Match(body)).Success)
                     safe = "[legacy-roster] active=" + m.Groups[1].Value + " connected=" + m.Groups[2].Value + " allowed=" + m.Groups[3].Value;
-                else if (body.StartsWith("[hooks] All OpenBeta CrucibleRestoration", StringComparison.Ordinal) ||
-                         body.StartsWith("[hooks] All OpenBeta EchoTrialRestoration", StringComparison.Ordinal))
+                else if (body == "[hooks] All OpenBeta CrucibleRestoration Harmony + NativeHook detours installed cleanly." ||
+                         body == "[hooks] All OpenBeta EchoTrialRestoration Harmony + NativeHook detours installed cleanly.")
                     safe = "[hooks] installed=True";
+                else if (body == "[hooks] Partial installation: check [coop-runtime] before joining a shared realm.")
+                    safe = "[hooks] installed=Partial";
                 else if (body.StartsWith("[init] Failed to install hooks", StringComparison.Ordinal))
                     safe = "[hooks] installed=False";
                 else if (body.StartsWith("[session] Returned to ", StringComparison.Ordinal)) safe = "[menu]";

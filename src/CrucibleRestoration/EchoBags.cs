@@ -51,9 +51,10 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixTrialDeath(Frame __0, EntityRef __1)
         {
-            if (!_installed || __0 == null || !__0.IsVerified || !__1.IsValid) return;
+            if (!_installed) return;
             try
             {
+                if (__0 == null || !__0.IsVerified || !__1.IsValid) return;
                 ulong run = RecoveryRun(__0);
                 if (run == 0) return;
                 var character = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(__0, __1);
@@ -125,11 +126,14 @@ namespace CrucibleRestoration
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void PostfixTrialRespawn(Frame __0, EntityRef __1, RespawnInfo __2)
+        private static void PostfixTrialEndRunOnRespawn(Frame __0, EntityRef __1)
         {
-            if (!_installed || __0 == null || !__0.IsVerified || !__1.IsValid) return;
+            if (!_installed || !_activeHeroRespawn.Active) return;
             try
             {
+                if (__0 == null || !__0.IsVerified || !__1.IsValid ||
+                    !_activeHeroRespawn.TryMatch(__0.Pointer, __1.Raw, out int infoValue)) return;
+                var info = (RespawnInfo)infoValue;
                 ulong run = RecoveryRun(__0);
                 if (run == 0) return;
                 var state = Recovery(__0, EcsAccess.Write);
@@ -140,7 +144,7 @@ namespace CrucibleRestoration
                 if (index < 0) return;
                 var roster = InfiniteDungeonAPI.GetPerCharacterData(__0);
                 int slot = FindCharacterSlot(roster, character);
-                bool cleared = __2 == RespawnInfo.RespawnAtCheckpoint && slot >= 0 && !roster[slot].IsInActiveRun;
+                bool cleared = info == RespawnInfo.RespawnAtCheckpoint && slot >= 0 && !roster[slot].IsInActiveRun;
                 var previous = slots[index];
                 if (cleared && roster[slot].ExperiencePoints != 0) slots[index].Amount = 0;
                 slots[index].Respawn(cleared);
@@ -165,9 +169,10 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixTrialRecoveryUpdate(Frame __0)
         {
-            if (!_installed || __0 == null || !__0.IsVerified) return;
+            if (!_installed) return;
             try
             {
+                if (__0 == null || !__0.IsVerified) return;
                 var state = Recovery(__0, EcsAccess.Read);
                 if (state == null) return;
                 ulong run = RecoveryRun(__0);

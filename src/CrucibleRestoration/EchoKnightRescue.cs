@@ -6,16 +6,19 @@ namespace CrucibleRestoration
 {
     internal static unsafe partial class EchoTrialHooks
     {
-        private static bool IsSharedFirstRun(Frame frame)
+        private static long SharedRescuePlaylist(Frame frame)
         {
             var policy = Resolve(frame);
-            if (!policy.IsCoop) return false;
+            if (!policy.IsCoop) return 0;
             long source = InfiniteDungeonAPI.GetSourcePlaylist(frame).Id.Value;
             // No generated dungeon means the phase and statue accessors are unsafe.
-            return source == CoopTrialPolicy.FirstPlaylist && CoopTrialPolicy.AllowBossRescue(policy,
+            if (!CoopTrialPolicy.Supported(policy.Config, source)) return 0;
+            return CoopTrialPolicy.AllowBossRescue(policy,
                 (TrialPhase)InfiniteDungeonAPI.GetDungeonState(frame),
-                InfiniteDungeonAPI.GetSelectedPlaylistKey(frame).Id.Value, source);
+                InfiniteDungeonAPI.GetSelectedPlaylistKey(frame).Id.Value, source) ? source : 0;
         }
+
+        private static bool IsSharedFirstRun(Frame frame) => SharedRescuePlaylist(frame) == CoopTrialPolicy.FirstPlaylist;
 
         private static bool TryGetEchoKnightFight(Frame frame, EntityRef hero, out CharacterMask fighters)
         {
@@ -27,18 +30,33 @@ namespace CrucibleRestoration
             return true;
         }
 
-        private static bool IsEchoKnightFloor(Frame frame, int floor, int requiredFloor = 0)
+        private static bool TryGetRescueRoster(Frame frame, EntityRef hero, long source, out CharacterMask fighters)
+        {
+            if (source == CoopTrialPolicy.FirstPlaylist) return TryGetEchoKnightFight(frame, hero, out fighters);
+            // The seven Boss Rush encounters have different directors. Select
+            // candidates independently of the boss phase, then require both
+            // players to be active in the same logical room.
+            fighters = RuntimeCharacterDataAPI.FindAllActiveCharacters(frame);
+            return source == BossRushPolicy.Playlist;
+        }
+
+        private static bool IsRescueFloor(Frame frame, long source, int completed, int floor, int requiredFloor = 0)
         {
             if (floor <= 0) return false;
             var playlist = InfiniteDungeonAPI.GetRuntimePlaylist(frame);
-            return floor < playlist.Count && CoopTrialPolicy.RescueFloorMatches(floor,
-                playlist[floor]?.FloorData.Id.Value ?? 0, requiredFloor);
+            var entry = floor < playlist.Count ? playlist[floor] : null;
+            if (entry == null) return false;
+            if (source == CoopTrialPolicy.FirstPlaylist)
+                return CoopTrialPolicy.RescueFloorMatches(floor, entry.FloorData.Id.Value, requiredFloor);
+            return source == BossRushPolicy.Playlist && BossRushRoomPolicy.IsRescueRoom(floor, completed,
+                entry.FloorData.Id.Value, entry.Chunk.Id.Value, entry.SpawnPoint.Id.Value, requiredFloor);
         }
 
-        private static bool TryReadEchoKnightParticipant(Frame frame, EntityRef hero, RuntimeCharacterReference character,
-            out HeroState state, int requiredFloor = 0)
+        private static bool TryReadRescueParticipant(Frame frame, EntityRef hero, RuntimeCharacterReference character,
+            long source, out HeroState state, out int floor, int requiredFloor = 0)
         {
             state = default;
+            floor = 0;
             // Trial and battle rosters can outlive a disconnected character.
             if (!character.IsValid || !hero.IsValid ||
                 !RuntimeCharacterDataAPI.FindAllActiveCharacters(frame).Has(character)) return false;
@@ -48,12 +66,12 @@ namespace CrucibleRestoration
                 TeleportAPI.IsTeleportingOrAboutToTeleport(frame, state.Player)) return false;
 
             // A battle membership bit alone must not count a peer who has left the room.
-            int floor = InfiniteDungeonAPI.GetFloorIndexForPosition(frame, character, state.Position, out bool entrance);
-            return !entrance && IsEchoKnightFloor(frame, floor, requiredFloor);
+            floor = InfiniteDungeonAPI.GetFloorIndexForPosition(frame, character, state.Position, out bool entrance);
+            return !entrance && IsRescueFloor(frame, source, roster[slot].CompletedFloors, floor, requiredFloor);
         }
 
         private static bool HasRescuingPeer(Frame frame, RuntimeCharacterReference target,
-            CharacterMask fighters, int requiredFloor = 0)
+            CharacterMask fighters, long source, int floor)
         {
             int count = fighters.Count();
             for (int i = 0; i < count; i++)
@@ -61,7 +79,7 @@ namespace CrucibleRestoration
                 var peer = fighters.GetCharacterRef(i);
                 if (!peer.IsValid || peer == target) continue;
                 var ally = RuntimeCharacterDataAPI.GetCharacterHero(frame, peer);
-                if (TryReadEchoKnightParticipant(frame, ally, peer, out var other, requiredFloor) && other.Alive)
+                if (TryReadRescueParticipant(frame, ally, peer, source, out var other, out _, floor) && other.Alive)
                     return true;
             }
             return false;
@@ -71,18 +89,19 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixShouldForceRespawn(Frame __0, RuntimeCharacterReference __1, ref bool __result)
         {
-            if (!_installed || !__result || __0 == null || !__1.IsValid) return;
+            if (!_installed || !__result) return;
             try
             {
-                if (!IsSharedFirstRun(__0)) return;
+                if (__0 == null || !__1.IsValid) return;
+                long source = SharedRescuePlaylist(__0);
+                if (source == 0) return;
                 var hero = RuntimeCharacterDataAPI.GetCharacterHero(__0, __1);
-                if (!TryGetEchoKnightFight(__0, hero, out var fighters) ||
-                    !TryReadEchoKnightParticipant(__0, hero, __1, out _)) return;
-
-                if (!HasRescuingPeer(__0, __1, fighters)) return;
+                if (!TryGetRescueRoster(__0, hero, source, out var fighters) ||
+                    !TryReadRescueParticipant(__0, hero, __1, source, out _, out int floor) ||
+                    !HasRescuingPeer(__0, __1, fighters, source, floor)) return;
                 __result = false;
                 if (__0.IsVerified)
-                    _logBuffer?.EnqueueInfo($"[coop-rescue] frame={__0.Number} hero={hero.Index} allowDowned=True");
+                    _logBuffer?.EnqueueInfo($"[coop-rescue] frame={__0.Number} hero={hero.Index} allowDowned=True floor={floor}");
             }
             catch (Exception ex) { RecordHookFailure(_rescueBreaker, ex); }
         }
@@ -92,43 +111,82 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixCanRescue(Frame __0, EntityRef __1, EntityRef __2, ref bool __result)
         {
-            if (!_installed || __0 == null || !__1.IsValid || !__2.IsValid || __1 == __2) return;
+            if (!_installed) return;
             try
             {
-                if (!IsSharedFirstRun(__0) || !TryGetEchoKnightFight(__0, __1, out var fighters)) return;
+                if (__0 == null || !__1.IsValid || !__2.IsValid || __1 == __2) return;
+                long source = SharedRescuePlaylist(__0);
+                if (source == 0 || !TryGetRescueRoster(__0, __1, source, out var fighters)) return;
                 var target = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(__0, __2);
                 if (!target.IsValid || !fighters.Has(target) ||
-                    !TryReadEchoKnightParticipant(__0, __2, target, out var downed) || !downed.Rescuable) return;
+                    !TryReadRescueParticipant(__0, __2, target, source, out var downed, out int floor) ||
+                    !downed.Rescuable) return;
                 var actor = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(__0, __1);
-                if (!TryReadEchoKnightParticipant(__0, __1, actor, out var rescuer)) return;
+                if (!TryReadRescueParticipant(__0, __1, actor, source, out var rescuer, out _, floor)) return;
                 __result = CoopTrialPolicy.CanPayRescueCost(rescuer.Alive, rescuer.InfiniteHealth, rescuer.HealthRaw);
             }
             catch (Exception ex) { RecordHookFailure(_rescueBreaker, ex); }
         }
 
+        [ThreadStatic]
+        private static HeroRespawnScope _activeHeroRespawn;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PrefixDirectorHeroRespawned(
+            Frame __0,
+            EntityRef __1,
+            RespawnInfo __2,
+            out HeroRespawnScope __state)
+        {
+            __state = HeroRespawnScope.Suspend(ref _activeHeroRespawn);
+            if (!_installed) return;
+            try
+            {
+                if (__0 == null || !__1.IsValid) return;
+                _activeHeroRespawn = HeroRespawnScope.Enter(__0.Pointer, __1.Raw, (int)__2);
+            }
+            catch (Exception ex) { RecordHookFailure(_rescueBreaker, ex); }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Exception FinalizerDirectorHeroRespawned(HeroRespawnScope __state, Exception __exception)
+        {
+            _activeHeroRespawn = __state;
+            return __exception;
+        }
+
         // The trial director normally clears the player on *every* respawn.
         // OnEnterDefeated also revives downed heroes after the active battle ends,
         // so identify the room here without requiring a live boss or a corpse.
+        // Hooked on EndRunAndLeaveInstancedRealm (safe 176B body) instead of the 8-byte
+        // OnHeroRespawned tail-jump stub, gated strictly to DirectorSystem.OnHeroRespawned.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool PrefixTrialHeroRespawned(Frame __0, EntityRef __1, RespawnInfo __2)
+        private static bool PrefixTrialEndRunOnRespawn(Frame __0, EntityRef __1)
         {
-            if (!_installed || __0 == null || !__1.IsValid) return true;
-            if (__2 != RespawnInfo.ResurrectedInPlace)
-            {
-                try { BeforeTrialRespawn(__0, __1, __2); }
-                catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
-                return true;
-            }
+            if (!_installed || !_activeHeroRespawn.Active) return true;
+            var breaker = _rescueBreaker;
             try
             {
-                if (!IsSharedFirstRun(__0)) return true;
+                if (__0 == null || !__1.IsValid ||
+                    !_activeHeroRespawn.TryMatch(__0.Pointer, __1.Raw, out int infoValue)) return true;
+                var info = (RespawnInfo)infoValue;
+                if (info != RespawnInfo.ResurrectedInPlace)
+                {
+                    breaker = _recoveryBreaker;
+                    BeforeTrialRespawn(__0, __1, info);
+                    return true;
+                }
+                // ClearPlayerData would remove the revived hero from both the Y
+                // channel check and TeleportPlayersTo's active-run roster.
+                long source = SharedRescuePlaylist(__0);
+                if (source == 0) return true;
                 var character = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(__0, __1);
-                if (!TryReadEchoKnightParticipant(__0, __1, character, out _)) return true;
+                if (!TryReadRescueParticipant(__0, __1, character, source, out _, out int floor)) return true;
                 if (__0.IsVerified)
-                    _logBuffer?.EnqueueInfo($"[coop-rescue] frame={__0.Number} hero={__1.Index} keptInRun=True");
+                    _logBuffer?.EnqueueInfo($"[coop-rescue] frame={__0.Number} hero={__1.Index} keptInRun=True floor={floor}");
                 return false;
             }
-            catch (Exception ex) { RecordHookFailure(_rescueBreaker, ex); }
+            catch (Exception ex) { RecordHookFailure(breaker, ex); }
             return true;
         }
     }

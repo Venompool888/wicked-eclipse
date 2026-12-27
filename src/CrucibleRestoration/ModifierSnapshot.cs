@@ -78,11 +78,17 @@ namespace CrucibleRestoration.Diagnostics
 
         // Borrowed only until the next simulation mutation. Format before leaving
         // the callback. Neither the frame nor the returned pointer is retained.
-        internal static bool TryList(Frame frame, EntityRef target, out ModifierInstance* first, out int count)
+        internal static bool TryList(
+            Frame frame,
+            EntityRef target,
+            out ModifierInstance* first,
+            out int count,
+            int maxCapacity = ModifierCapPolicy.MaxSafeCap)
         {
             first = null;
             count = 0;
             if (frame == null || !target.IsValid || !Supported()) return false;
+            int cap = Math.Clamp(maxCapacity, ModifierCapPolicy.VanillaCap, ModifierCapPolicy.MaxSafeCap);
             int index = EchoTrialHooks.ResolveComponentIndex<ModifierComponent>(ref _componentIndex);
             ulong* blocks = stackalloc ulong[8];
             if (index < 0 || !EchoTrialHooks.TryGetComponentSetBlocks(frame, target, blocks) ||
@@ -100,7 +106,7 @@ namespace CrucibleRestoration.Diagnostics
             int used = list->_count;
             if (used == 0) return true;
             var buffer = list->_items;
-            if ((uint)used > ModifierTracePolicy.Capacity || used > buffer.Length ||
+            if ((uint)used > (uint)cap || used > buffer.Length ||
                 buffer.Stride != sizeof(ModifierInstance) ||
                 buffer.Ptr.Offset <= 0 || (buffer.Ptr.Offset & 3) != 0) return false;
             var heap = frame.Heap;
@@ -111,9 +117,13 @@ namespace CrucibleRestoration.Diagnostics
             return true;
         }
 
-        internal static string Describe(ModifierInstance* first, int count)
+        internal static string Describe(
+            ModifierInstance* first,
+            int count,
+            int maxCapacity = ModifierCapPolicy.MaxSafeCap)
         {
-            if (first == null || count <= 0 || count > ModifierTracePolicy.Capacity) return string.Empty;
+            int cap = Math.Clamp(maxCapacity, ModifierCapPolicy.VanillaCap, ModifierCapPolicy.MaxSafeCap);
+            if (first == null || count <= 0 || count > cap) return string.Empty;
             var frequency = new Dictionary<long, int>(count);
             for (int i = 0; i < count; i++)
             {

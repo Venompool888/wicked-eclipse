@@ -12,30 +12,43 @@
 
 ## 2 · 安装 MelonLoader
 
-在 Open Beta 游戏目录（包含 `NoRestForTheWicked.exe` 的文件夹）安装 **MelonLoader `0.7.x`**（x64）。
+1. **退出游戏。** 在 Steam 库中右键《恶意不息》，选择**管理 → 浏览本地文件**。确认打开的是 Open Beta 目录，里面能看到 `NoRestForTheWicked.exe`。
+2. 在这个目录中安装 **MelonLoader 0.7.x（x64）**。已经安装的玩家可以跳过这一步。
+3. 找到与游戏程序同级的 `Mods` 和 `Plugins` 文件夹，缺哪个就新建哪个。
 
-先启动游戏**一次**进入主菜单，等待 MelonLoader 生成 `MelonLoader/Il2CppAssemblies/`，然后**退出游戏**。
+## 3 · 安装两个 DLL
 
-## 3 · 下载并安装 `CrucibleRestoration.dll`
+从 [Crucible Restoration v2.0.0](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0) 发布页的 **Assets** 下载**两个 DLL**。保持游戏关闭，按下表分别放置文件。也可查看[英文安装图解](docs/images/Crucible-Restoration-v2.0.0-GitHub-EN.png)。
 
-1. 前往 [Crucible Restoration v2.0.0](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0)，在 Assets 下下载 **`CrucibleRestoration.dll`**。
-2. 打开 Open Beta 游戏目录下的 `Mods\` 文件夹（没有就在 `NoRestForTheWicked.exe` 同级新建）。
-3. 退出游戏。将旧版 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll`（如有）移出 `Mods/`，将新版 `CrucibleRestoration.dll` 放入 `Mods/`，已有同名文件时直接替换。
+| 下载文件 | 用途 | 放置路径 |
+| --- | --- | --- |
+| [`CrucibleRestoration.dll`](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/CrucibleRestoration.dll) | 试炼模组 | `Mods\CrucibleRestoration.dll` |
+| [`OpenBetaInteropFix.dll`](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/OpenBetaInteropFix.dll) | Open Beta 启动修复 | `Plugins\OpenBetaInteropFix.dll` |
 
-## 4 · 确认新版已加载
+**从旧版升级**时，保留 `Plugins\OpenBetaInteropFix.dll`，只替换 `Mods\CrucibleRestoration.dll`。如果没有启动修复插件，请一并补装。将旧的 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll` 移出 `Mods`。旧配置可以保留。
 
-启动游戏，打开 `MelonLoader/Latest.log`。确认试炼模组的 `Build:` 行显示 `2.0.0`，且 `[Darak] Built-in` 行包含 `UseUnbound=True`。若出现 `Standalone DarakDualBoss detected`，请退出游戏，将旧独立版达拉克移出 `Mods/` 后重启。旧配置可以保留，无需调参。
+## 4 · 确认两个 DLL 都已加载
+
+从 Steam 启动游戏，等待进入主菜单。首次启动时，MelonLoader 生成 `MelonLoader/Il2CppAssemblies/` 可能需要几分钟。打开 `MelonLoader/Latest.log`，核对以下三项。
+
+- **启动修复插件** — `OpenBetaInteropFix v1.0.0`
+- **试炼模组** — Crucible Restoration 的构建行显示 `Build: 2.0.0 | 1a95a8f`
+- **内置达拉克双首领** — `[Darak] Built-in` 行包含 `UseUnbound=True`
+
+如果日志中缺少某个 DLL 的加载记录，请退出游戏，按上表检查文件位置。如果出现 `Standalone DarakDualBoss detected`，请退出游戏，将 `DarakDualBoss.dll` 移出 `Mods` 后重启。无需修改配置。
+
+## 5 · 进入试炼
 
 完成《圣城》后，在市场找艾尔莎，跟随[《出言者与不言者》](docs/spoken-and-unspoken.md)经石匠铺进入前厅。与艾尔莎交谈，血祭开门并激活低语。雕像出现后再找艾尔莎，即可选择回声试炼或 Boss Rush。第三、第四试炼保持锁定。
 
 ## 联机要求
 
-- 共享世界内所有玩家必须安装**完全相同的 `CrucibleRestoration.dll` 构建**。
+- 共享世界的每位玩家都需要安装两个 DLL，并使用**同一构建的 `CrucibleRestoration.dll`**。
 - 各端先核对 `Build:`。队员到齐后，再核对 `[coop] parity=` 和 `darak=blind-v3/` 后的四个数字。如有不一致，或持续出现 `darak=unavailable`，入池前请检查旧版 DLL，并查看日志中的 `[Darak]` 和 `[coop-runtime]`。
 - 模组不在匹配模式与独立副本中启用。共享世界第一试炼沿用原生敌人血量和伤害。[Boss Rush 末战](docs/boss-rush.md)的属性调整在单人和联机中均生效。
 
 ## 备份、卸载与回退
 
 1. **先退出游戏**，将 Open Beta 存档备份到游戏与存档目录之外的安全位置。
-2. 删除 `Mods\CrucibleRestoration.dll`（不要误删其他无关 Mod）。
-3. 回退或切换版本时请直接替换，切勿并存多个版本 DLL。注意：移除或回退 DLL 不会回退已保存的游戏进度。
+2. 卸载试炼模组时，将 `Mods\CrucibleRestoration.dll` 移到游戏目录外。如果其他模组仍需启动修复插件，请保留 `Plugins\OpenBetaInteropFix.dll`。如需一并卸载修复插件，可单独移出该文件。
+3. 回退版本时直接替换 `CrucibleRestoration.dll`，只保留一份。移除或回退 DLL 不会回退已保存的游戏进度。

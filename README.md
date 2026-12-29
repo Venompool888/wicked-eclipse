@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Quick install](INSTALL-QUICK.md) · [Downloads (Releases)](https://github.com/Venompool888/wicked-eclipse/releases) · [Changelog](CHANGELOG.md) · [Wicked Unbound (Retail Build 22928553)](https://github.com/Venompool888/wicked-unbound)
 
-**Crucible Restoration v2.0.0** brings the Echo Trial, a seven-fight Boss Rush and Darak’s two-part second phase to the limited-time *No Rest for the Wicked* Open Beta. It restores the *Spoken & Unspoken* entrance quest, dialogue and co-op recovery. One MelonLoader DLL covers solo play and shared realms.
+**Crucible Restoration v2.0.0** brings the Echo Trial, a seven-fight Boss Rush and Darak’s two-part second phase to the limited-time *No Rest for the Wicked* Open Beta. It restores the *Spoken & Unspoken* entrance quest, dialogue and co-op recovery. The same installation supports solo play and shared realms.
 
 > The **project baseline** is **No Rest for the Wicked Open Beta (Steam Build 27653031, x64, Unity `6000.3.x`)** with **MelonLoader `0.7.x`**.
 > The Open Beta is a limited-time test window (scheduled to close after **January 11**). For the retail Steam public build (**Build 22928553**), see [Wicked Unbound](https://github.com/Venompool888/wicked-unbound).
@@ -20,12 +20,20 @@
 
 ## Download & quick install
 
-Download **`CrucibleRestoration.dll`** from **[GitHub Releases](https://github.com/Venompool888/wicked-eclipse/releases)** and follow the **[Quick install guide](INSTALL-QUICK.md)** ([中文](INSTALL-QUICK.zh-CN.md)).
+Download **both DLLs** from [v2.0.0 → Assets](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0). Close the game, back up your saves and keep your Open Beta installation separate from retail.
 
-1. Keep your Open Beta game folder and saves isolated from retail.
-2. Install **MelonLoader `0.7.x`** into the Open Beta game directory and launch once so `Il2CppAssemblies` is generated.
-3. Exit the game. Move any old `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`. Copy `CrucibleRestoration.dll` into `Mods/`, replacing any previous version.
-4. Launch the game — no configuration edits required.
+Install **MelonLoader 0.7.x (x64)** in the Open Beta folder containing `NoRestForTheWicked.exe`. Create `Mods` and `Plugins` next to the EXE if missing, then copy each file to its destination.
+
+| Download | Purpose | Destination |
+| --- | --- | --- |
+| [`CrucibleRestoration.dll`](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/CrucibleRestoration.dll) | Trial mod | `Mods\CrucibleRestoration.dll` |
+| [`OpenBetaInteropFix.dll`](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/OpenBetaInteropFix.dll) | Open Beta startup fix | `Plugins\OpenBetaInteropFix.dll` |
+
+**[Upgrading to v2.0.0?](#upgrading-to-v200)** Keep the startup fix in `Plugins` and replace only the trial mod in `Mods`.
+
+Launch from Steam. The first launch can take a few minutes. No configuration changes are needed. See [Quick install](INSTALL-QUICK.md) for log checks and the route to the trials.
+
+![Crucible Restoration v2.0.0 installation guide showing both DLL locations, startup checks and the route to the Echo Trial and Boss Rush](docs/images/Crucible-Restoration-v2.0.0-GitHub-EN.png)
 
 ## What Crucible Restoration v2.0.0 restores
 
@@ -71,13 +79,13 @@ Starting with **`1.0.0`**, `CrucibleRestoration` has **zero `MelonPreferences.cf
 
 ## Upgrading to v2.0.0
 
-Close the game and move `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/` if present. Replace the previous `CrucibleRestoration.dll`. You can leave old preferences in place.
+Close the game. Keep `Plugins\OpenBetaInteropFix.dll` in place and replace `Mods\CrucibleRestoration.dll`. If you only have the mod, [download the startup fix](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/OpenBetaInteropFix.dll) and place it in `Plugins`.
 
-The standalone Darak mod prevents the built-in encounter from loading. After restarting, look for `UseUnbound=True` on the `[Darak] Built-in` line in `MelonLoader/Latest.log`.
+Move any old `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods`. The standalone Darak mod prevents the built-in encounter from loading. After restarting, follow the [log checks](INSTALL-QUICK.md#4--verify-both-dlls) to confirm that both DLLs loaded.
 
 ## Multiplayer
 
-- Every player in a shared realm must install the **same `CrucibleRestoration.dll` build**. Compare `Build:` in each startup log, then `[coop] parity=` after joining the realm. Check `[coop-runtime]` for the active modifier limit and initialization status if the values differ.
+- Every player in a shared realm must install the **same `CrucibleRestoration.dll` build** and have `OpenBetaInteropFix.dll` in `Plugins`. Compare `Build:` in each startup log, then `[coop] parity=` after joining the realm. Check `[coop-runtime]` for the active modifier limit and initialization status if the values differ.
 - On the same parity line, compare all four numbers after `darak=blind-v3/`. If they differ or `darak=unavailable` persists after everyone joins, check for a standalone Darak DLL and `[Darak]` errors before entering the pool.
 - Matchmaking and instanced realms are intentionally gated out.
 - Shared realms use native Trial 1 enemy HP and damage. The offline 75% rule and vendor restocks stay off. Boss Rush uses the same final encounter tuning in solo and co-op, with native party scaling.
@@ -99,7 +107,7 @@ Requires the **.NET SDK** matching the project target and your own Open Beta ins
    dotnet test WickedEclipse.sln -c Release --no-build
    ```
 
-Output DLL: `src/CrucibleRestoration/bin/Release/CrucibleRestoration.dll`.
+The solution builds `src/CrucibleRestoration/bin/Release/CrucibleRestoration.dll`. Get the separate startup plugin from [v2.0.0 → Assets](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0).
 
 ## Documentation
 

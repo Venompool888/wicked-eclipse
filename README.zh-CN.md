@@ -2,7 +2,7 @@
 
 [English](README.md) · [快速安装](INSTALL-QUICK.zh-CN.md) · [下载（Releases）](https://github.com/Venompool888/wicked-eclipse/releases) · [更新日志](CHANGELOG.md) · [Wicked Unbound（正式版 Build 22928553）](https://github.com/Venompool888/wicked-unbound)
 
-**Crucible Restoration v2.0.0** 为《恶意不息》限时 Open Beta 恢复了《出言者与不言者》剧情入口、回声试炼和联机死亡回收。新版重排了 Boss Rush 七连战，并将达拉克第二形态改为双首领战。单机和共享国度使用同一份 DLL，安装后无需改配置。
+**Crucible Restoration v2.0.0** 为《恶意不息》限时 Open Beta 恢复了《出言者与不言者》剧情入口、回声试炼和联机死亡回收。新版重排了 Boss Rush 七连战，并将达拉克第二形态改为双首领战。单机和共享国度的安装方式相同，无需改配置。
 
 > **项目基线**为 **Steam Open Beta（Build 27653031，x64，Unity `6000.3.x`）**，加载器为 **MelonLoader `0.7.x`**。
 > 该 Open Beta 为限时测试版本（预计于 **1 月 11 日**后关闭）。若你游玩的是 Steam 正式公测版（**Build 22928553**），请前往 [Wicked Unbound](https://github.com/Venompool888/wicked-unbound)。
@@ -20,12 +20,20 @@
 
 ## 下载与快速安装
 
-前往 **[GitHub Releases](https://github.com/Venompool888/wicked-eclipse/releases)** 下载 **`CrucibleRestoration.dll`**，详见 **[快速安装指南](INSTALL-QUICK.zh-CN.md)**（[English](INSTALL-QUICK.md)）。
+首次安装请从 [v2.0.0 发布页的 Assets](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0) 下载**两个 DLL**。退出游戏，备份存档，将 Open Beta 的游戏目录和存档与正式版分开。
 
-1. 请确保 Open Beta 游戏目录与存档已与正式版隔离，并做好备份。
-2. 在 Open Beta 目录安装 **MelonLoader `0.7.x`**，启动一次游戏以生成 `Il2CppAssemblies`。
-3. 退出游戏。如有旧版 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll`，请将它们移出 `Mods/`。将新版 `CrucibleRestoration.dll` 放入 `Mods/`，已有同名文件时直接替换。
-4. 启动游戏即可游玩，无需修改任何配置文件。
+在包含 `NoRestForTheWicked.exe` 的 Open Beta 目录中安装 **MelonLoader 0.7.x（x64）**。如果缺少 `Mods` 或 `Plugins` 文件夹，请在游戏程序同级新建，然后按下表放置文件。
+
+| 下载文件 | 用途 | 放置路径 |
+| --- | --- | --- |
+| [`CrucibleRestoration.dll`](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/CrucibleRestoration.dll) | 试炼模组 | `Mods\CrucibleRestoration.dll` |
+| [`OpenBetaInteropFix.dll`](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/OpenBetaInteropFix.dll) | Open Beta 启动修复 | `Plugins\OpenBetaInteropFix.dll` |
+
+**[从旧版升级](#升级到-v200)** 时，保留 `Plugins` 中的启动修复插件，只替换 `Mods` 中的试炼模组。
+
+从 Steam 启动游戏，首次加载可能需要几分钟，无需修改配置。日志核对和试炼入口见[快速安装指南](INSTALL-QUICK.zh-CN.md)。
+
+![Crucible Restoration v2.0.0 英文安装图解，含两个 DLL 的位置、启动检查和试炼路线](docs/images/Crucible-Restoration-v2.0.0-GitHub-EN.png)
 
 ## Crucible Restoration v2.0.0 复原内容
 
@@ -71,13 +79,13 @@
 
 ## 升级到 v2.0.0
 
-退出游戏，将旧的 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll`（如有）移出 `Mods/`，替换同名的 `CrucibleRestoration.dll`。旧配置文件可以保留。
+退出游戏，保留 `Plugins\OpenBetaInteropFix.dll`，替换 `Mods\CrucibleRestoration.dll`。如果之前只装了试炼模组，请[下载启动修复插件](https://github.com/Venompool888/wicked-eclipse/releases/download/v2.0.0/OpenBetaInteropFix.dll)并放入 `Plugins`。
 
-如果仍在加载独立版达拉克，内置双首领模块会跳过。重启后请在 `MelonLoader/Latest.log` 中查看 `[Darak] Built-in` 行，确认包含 `UseUnbound=True`。
+将旧的 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll` 移出 `Mods`。如果仍在加载独立版达拉克，内置双首领模块会跳过。重启后按[快速安装指南](INSTALL-QUICK.zh-CN.md)核对两个 DLL 的加载日志。
 
 ## 联机说明
 
-- 所有玩家必须安装**相同版本的 `CrucibleRestoration.dll`**，先核对启动日志中的 `Build:`，进入共享世界后再核对 `[coop] parity=`。若不一致，可查看 `[coop-runtime]` 中的实际修饰器上限和初始化状态。
+- 所有玩家的 `Plugins` 中都应有 `OpenBetaInteropFix.dll`，并使用**同一构建的 `CrucibleRestoration.dll`**。先核对启动日志中的 `Build:`，进入共享世界后再核对 `[coop] parity=`。若不一致，可查看 `[coop-runtime]` 中的实际修饰器上限和初始化状态。
 - 在同一行核对 `darak=blind-v3/` 后的四个数字。如果各端数字不一致，或队员到齐后仍显示 `darak=unavailable`，入池前请检查是否还在加载独立版达拉克，并查看 `[Darak]` 的报错。
 - 匹配模式与独立副本不会启用本模组规则。
 - 共享世界的第一试炼沿用原生敌人血量和伤害，关闭离线专属的 75% 缩放和供品补货。Boss Rush 末战的调整在单人和联机均生效，保留游戏原有的人数缩放。
@@ -99,7 +107,7 @@
    dotnet test WickedEclipse.sln -c Release --no-build
    ```
 
-生成产物位于：`src/CrucibleRestoration/bin/Release/CrucibleRestoration.dll`。
+解决方案生成 `src/CrucibleRestoration/bin/Release/CrucibleRestoration.dll`。启动修复插件需从 [v2.0.0 发布页的 Assets](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0) 单独下载。
 
 ## 文档目录
 

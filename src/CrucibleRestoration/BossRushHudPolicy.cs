@@ -4,8 +4,6 @@ namespace CrucibleRestoration
     {
         internal const int Zone = 1129824205;
         internal const int Room = 7;
-        internal const int HuskZone = -1626030785;
-        internal const int HuskRoom = 2;
         internal const int LangTraditionalChinese = 6;
         internal const int LangSimplifiedChinese = 7;
         internal const int LangEnglish = 0;
@@ -20,7 +18,7 @@ namespace CrucibleRestoration
 
         internal static string BulwarkName(int language, string nativeName) => language switch
         {
-            LangTraditionalChinese => "壁壘",
+            LangTraditionalChinese => "堡壘",
             LangSimplifiedChinese => "壁垒",
             LangEnglish => "Bulwark",
             _ => string.IsNullOrWhiteSpace(nativeName) ? "Bulwark" : nativeName
@@ -32,7 +30,62 @@ namespace CrucibleRestoration
             // A pooled slot may still show the dead boss when the survivor moves to slot zero.
             if (previous.Body != body && (nativeName == previous.Name || string.IsNullOrWhiteSpace(nativeName)))
                 nativeName = other.Body == body ? other.Name : null;
+            // Keep a surviving boss's already resolved label if its sibling died before a fresh native read.
+            else if (previous.Body == body && string.IsNullOrWhiteSpace(nativeName) && !string.IsNullOrWhiteSpace(previous.Name))
+                nativeName = previous.Name;
             return body ? ExecutionerName(language, nativeName) : BulwarkName(language, nativeName);
+        }
+
+        internal static ulong SelectBindingEntity(bool body, ulong executionerRaw, ulong shieldRaw) =>
+            body ? executionerRaw : shieldRaw;
+
+        internal struct HudNameCache
+        {
+            private int _language;
+            private ulong _bodyEntity, _shieldEntity;
+            private string _bodyName, _shieldName;
+
+            internal void Sync(int language, ulong bodyEntity, ulong shieldEntity)
+            {
+                if (_language != language)
+                {
+                    _language = language;
+                    _bodyEntity = _shieldEntity = 0UL;
+                    _bodyName = _shieldName = null;
+                    return;
+                }
+                if (_bodyEntity != bodyEntity) { _bodyEntity = bodyEntity; _bodyName = null; }
+                if (_shieldEntity != shieldEntity) { _shieldEntity = shieldEntity; _shieldName = null; }
+            }
+
+            internal string Get(int language, bool body, ulong entity)
+            {
+                if (_language != language || entity == 0UL) return null;
+                return body
+                    ? (_bodyEntity == entity ? _bodyName : null)
+                    : (_shieldEntity == entity ? _shieldName : null);
+            }
+
+            internal void Store(int language, bool body, ulong entity, string resolved)
+            {
+                if (_language != language || entity == 0UL || string.IsNullOrWhiteSpace(resolved)) return;
+                if (body) { _bodyEntity = entity; _bodyName = resolved; }
+                else { _shieldEntity = entity; _shieldName = resolved; }
+            }
+
+            internal bool MatchesOtherRole(int language, bool body, string candidate)
+            {
+                if (string.IsNullOrWhiteSpace(candidate) || _language != language) return false;
+                string other = body ? _shieldName : _bodyName;
+                return !string.IsNullOrWhiteSpace(other) && candidate == other;
+            }
+
+            internal void Clear()
+            {
+                _language = -1;
+                _bodyEntity = _shieldEntity = 0UL;
+                _bodyName = _shieldName = null;
+            }
         }
 
         // A shield that has not detached has no independent bar. Compact after either death.
@@ -106,39 +159,11 @@ namespace CrucibleRestoration
         internal static bool Matches(int zone, long bounty, bool duel, int? viewZone) =>
             zone == Zone && bounty == 0 && !duel && (viewZone == null || viewZone == Zone);
 
-        // The Husk has a native single-boss strategy. Wait for it to replace
-        // Warrick's before touching the pooled label. Broken Vow can lack one.
-        internal static int ViewedRoom(int room, int zone, long bounty, bool duel, int? viewZone)
-        {
-            if (room == HuskRoom && zone == HuskZone && viewZone == HuskZone && bounty == 0 && !duel)
-                return HuskRoom;
-            return IsInEncounterRoom(room) && Matches(zone, bounty, duel, viewZone) ? Room : 0;
-        }
+        internal static int ViewedRoom(int room, int zone, long bounty, bool duel, int? viewZone) =>
+            IsInEncounterRoom(room) && Matches(zone, bounty, duel, viewZone) ? Room : 0;
 
-        internal static bool ShouldRestoreHuskName(string original, string current) =>
-            original != current && ResolveName(HuskZone, original) == current;
-
-        // OpenBeta's entity uses warrickTheTorn.name while the NPC specifies
-        // bossBounties.wallowingHusk.name. Keep other translations untouched.
         internal static string ResolveName(int zone, string name) => zone switch
         {
-            HuskZone => name switch
-            {
-                "变异者沃里克" => "堕落外壳",
-                "裂變者沃里克" => "泥濘外殼",
-                "Warrick the Torn" => "Wallowing Husk",
-                "Warrick l'Infecté" => "Carcasse bourbeuse",
-                "Warrick il lacerato" => "Guscio autocommiserante",
-                "Warrick der Entrissene" => "Suhlende Hülle",
-                "Warrick el Guiñaposo" => "Cascarón revolcándose",
-                "Warrick, o Infecto" => "Casca Chafurdeira",
-                "토른 워릭" => "구르는 껍질",
-                "Разделенный Варрик" => "Тяжелый панцирь",
-                "異形化したウォリック" => "ワロウイング・ハスク",
-                "Warrick Rozdarty" => "Pogrążona Łuska",
-                "Çarpık Warrick" => "Debelenen Kabuk",
-                _ => name
-            },
             Zone => ResolveBrokenVowName(name),
             _ => name
         };

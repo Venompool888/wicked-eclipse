@@ -14,12 +14,13 @@ namespace CrucibleRestorationTests
         [Fact]
         public void CrossingBetweenBossesUsesTeleportIndexUntilAllPlayersCatchUp()
         {
-            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { 4, 3 }));
-            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { 3, 4 }));
-            Assert.Equal(Twins, Select(5, new RoomNugget(Bucket, Twins)));
-            Assert.Equal(0, Select(5, new RoomNugget(Bucket, Darak)));
+            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { 1, 2 }));
+            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { 2, 1 }));
+            Assert.Equal(Twins, Select(2, new RoomNugget(Bucket, Twins)));
+            Assert.Equal(0, Select(2, new RoomNugget(Bucket, Darak)));
+            Assert.Equal(Darak, Select(3, new RoomNugget(Bucket, Darak)));
             Assert.Equal(0, Select(8, new RoomNugget(Bucket, Twins)));
-            Assert.Equal(5, BossRushRoomPolicy.CurrentFloor(new[] { 4, 4 }));
+            Assert.Equal(3, BossRushRoomPolicy.CurrentFloor(new[] { 2, 2 }));
         }
 
         [Fact]
@@ -60,16 +61,16 @@ namespace CrucibleRestorationTests
             var right = new RoomNugget(Bucket, Twins);
             var other = new RoomNugget(100, 101);
             var wrong = new RoomNugget(Bucket, Darak);
-            Assert.Equal(Twins, Select(5, other, right));
-            Assert.Equal(Twins, Select(5, right, other));
-            Assert.Equal(0, Select(5, right, right));
-            Assert.Equal(0, Select(5, wrong, right));
-            Assert.Equal(0, Select(5, right, wrong));
-            Assert.Equal(0, Select(5, other));
-            Assert.Equal(0, Select(5));
-            Assert.Equal(0, Select(5, new RoomNugget(0, Twins), right));
-            Assert.Equal(0, Select(5, new RoomNugget(Bucket, 0)));
-            Assert.Equal(0, BossRushRoomPolicy.SelectBossNugget(5, 10, new[] { right }));
+            Assert.Equal(Twins, Select(2, other, right));
+            Assert.Equal(Twins, Select(2, right, other));
+            Assert.Equal(0, Select(2, right, right));
+            Assert.Equal(0, Select(2, wrong, right));
+            Assert.Equal(0, Select(2, right, wrong));
+            Assert.Equal(0, Select(2, other));
+            Assert.Equal(0, Select(2));
+            Assert.Equal(0, Select(2, new RoomNugget(0, Twins), right));
+            Assert.Equal(0, Select(2, new RoomNugget(Bucket, 0)));
+            Assert.Equal(0, BossRushRoomPolicy.SelectBossNugget(2, 10, new[] { right }));
         }
 
         [Fact]
@@ -120,6 +121,52 @@ namespace CrucibleRestorationTests
             Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { dead1, atrium }));
             Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { new BossRushMember(true, true, -1) }));
             Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { new BossRushMember(true, true, BossRushPolicy.LastRoom) }));
+        }
+
+        [Fact]
+        public void UnknownActiveParticipantReturnsMinusOneWhileNonParticipantsAreIgnored()
+        {
+            var living = new BossRushMember(InRun: true, Alive: true, Completed: 4, Life: BossRushMemberLifeState.Alive);
+            var dead = new BossRushMember(InRun: true, Alive: false, Completed: 3, Life: BossRushMemberLifeState.Dead);
+            var unknown = new BossRushMember(InRun: true, Alive: false, Completed: 4, Life: BossRushMemberLifeState.Unknown);
+            var unknownOutsideRun = new BossRushMember(InRun: false, Alive: false, Completed: 0, Life: BossRushMemberLifeState.Unknown);
+
+            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { unknown }));
+            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { living, unknown }));
+            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { unknown, living }));
+            Assert.Equal(-1, BossRushRoomPolicy.CurrentFloor(new[] { dead, unknown }));
+            Assert.Equal(5, BossRushRoomPolicy.CurrentFloor(new[] { living, dead, unknownOutsideRun }));
+        }
+
+        [Fact]
+        public void RebindRequiresStableUnbusyBucketWithMatchingBossNugget()
+        {
+            for (int floor = 1; floor < BossRushPolicy.LastRoom; floor++)
+            {
+                long expected = BossRushPolicy.BossNugget(floor);
+                Assert.True(BossRushRoomPolicy.IsBucketReadyForRebind(floor, expected, activeAndStable: true, busy: false));
+                Assert.False(BossRushRoomPolicy.IsBucketReadyForRebind(floor, expected, activeAndStable: false, busy: false));
+                Assert.False(BossRushRoomPolicy.IsBucketReadyForRebind(floor, expected, activeAndStable: true, busy: true));
+                Assert.False(BossRushRoomPolicy.IsBucketReadyForRebind(floor, 0, activeAndStable: true, busy: false));
+                Assert.False(BossRushRoomPolicy.IsBucketReadyForRebind(floor, Darak == expected ? Twins : Darak, activeAndStable: true, busy: false));
+            }
+            Assert.False(BossRushRoomPolicy.IsBucketReadyForRebind(0, Darak, activeAndStable: true, busy: false));
+            Assert.False(BossRushRoomPolicy.IsBucketReadyForRebind(BossRushPolicy.LastRoom, Darak, activeAndStable: true, busy: false));
+        }
+
+        [Theory]
+        [InlineData(true, false, 0, true, false, true)]
+        [InlineData(true, false, 0, false, false, true)]
+        [InlineData(true, false, -1, false, false, true)]
+        [InlineData(true, false, 1, true, false, true)]
+        [InlineData(true, false, 1, false, false, false)] // Already inside a boss room
+        [InlineData(true, true, 0, true, false, false)]  // Already teleporting
+        [InlineData(true, false, 0, true, true, false)]  // Transfer already accepted
+        [InlineData(false, false, 0, true, false, false)] // Dead hero
+        public void BelowPoolRimRecoveryOnlyFiresForRejectedUnstartedAliveHero(
+            bool alive, bool teleporting, int floor, bool inLobby, bool accepted, bool expected)
+        {
+            Assert.Equal(expected, BossRushRoomPolicy.ShouldReturnBelowPool(alive, teleporting, floor, inLobby, accepted));
         }
 
         private static long Select(int index, params RoomNugget[] candidates) =>

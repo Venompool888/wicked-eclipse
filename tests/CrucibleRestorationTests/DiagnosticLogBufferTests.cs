@@ -31,5 +31,25 @@ namespace CrucibleRestorationTests
             Assert.Equal(0, buffer.PendingCount);
             Assert.Equal(0, buffer.DroppedCount);
         }
+
+        [Fact]
+        public void TryEnqueue_ReturnsFalseWhenSaturatedSoParityLatchCanRetry()
+        {
+            var buffer = new DiagnosticLogBuffer(capacity: 16);
+            var tracker = new SessionLifecycleTracker();
+            tracker.EnterRealm();
+
+            for (int i = 0; i < 16; i++)
+                Assert.True(buffer.TryEnqueueInfo($"fill-{i}"));
+
+            Assert.False(buffer.TryEnqueueInfo("parity-line"));
+            Assert.False(tracker.IsCoopParityLogged("hash-saturated"));
+
+            var sink = new List<string>();
+            buffer.Flush(sink.Add, sink.Add, sink.Add, maxItems: 64);
+            Assert.True(buffer.TryEnqueueInfo("parity-line"));
+            Assert.True(tracker.TryMarkCoopParityLogged("hash-saturated"));
+            Assert.True(tracker.IsCoopParityLogged("hash-saturated"));
+        }
     }
 }

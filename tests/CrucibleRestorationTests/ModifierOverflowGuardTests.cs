@@ -142,6 +142,85 @@ namespace CrucibleRestorationTests
                 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
             }));
+            // Zero-filled page, ret imm16, retf imm16, unprefixed jmp [reg], and REX indirect jumps.
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[16]));
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[]
+            {
+                0xC2, 0x08, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+            }));
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[]
+            {
+                0xCA, 0x08, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+            }));
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[]
+            {
+                0xFF, 0x20, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+            }));
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[]
+            {
+                0x41, 0xFF, 0xE0, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+            }));
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[]
+            {
+                0x48, 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+            }));
+            Assert.False(ModifierOverflowGuard.IsSafePatchPrologue(new byte[]
+            {
+                0x49, 0xFF, 0x60, 0x08, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+            }));
+        }
+
+        [Fact]
+        public void IsValidFunctionEntry_RequiresExactStartAndMinimumLength()
+        {
+            const ulong gaStart = 0x100000;
+            const ulong gaEnd = 0x200000;
+            Assert.True(ModifierOverflowGuard.IsValidFunctionEntry(0x101000, gaStart, gaEnd, gaStart, 0x101000, 0x10100F, out string ok));
+            Assert.Equal(string.Empty, ok);
+            Assert.False(ModifierOverflowGuard.IsValidFunctionEntry(0x101000, gaStart, gaEnd, gaStart, 0x101000, 0x10100E, out string shortReason));
+            Assert.Equal("pdata-short", shortReason);
+            Assert.False(ModifierOverflowGuard.IsValidFunctionEntry(0x101004, gaStart, gaEnd, gaStart, 0x101000, 0x101040, out string startReason));
+            Assert.Equal("pdata-start", startReason);
+            Assert.False(ModifierOverflowGuard.IsValidFunctionEntry(0x101000, gaStart, gaEnd, 0x300000, 0x101000, 0x101040, out string baseReason));
+            Assert.Equal("pdata-base", baseReason);
+            Assert.False(ModifierOverflowGuard.IsValidFunctionEntry(0x101000, gaStart, gaEnd, gaStart, 0x101000, 0x200001, out string boundsReason));
+            Assert.Equal("pdata-bounds", boundsReason);
+            Assert.False(ModifierOverflowGuard.IsValidFunctionEntry(0x200000, gaStart, gaEnd, gaStart, 0x200000, 0x200020, out string rangeReason));
+            Assert.Equal("entry-range", rangeReason);
+        }
+
+        [Fact]
+        public void CoalescingIsKeyedByObservedNumericLimitAndFlagsMismatch()
+        {
+            var guard = new ModifierOverflowGuard();
+            guard.Update(Trial1, 0);
+
+            Assert.True(ModifierOverflowGuard.TryParseOverflowLimit(Full81, out int parsed81));
+            Assert.Equal(81, parsed81);
+            Assert.True(ModifierOverflowGuard.TryParseOverflowLimit(Full4096, out int parsed4096));
+            Assert.Equal(4096, parsed4096);
+            Assert.False(ModifierOverflowGuard.TryParseOverflowLimit(
+                "Tried to add more than 0 modifiers! The last modifier will be ignored!", out _));
+            Assert.False(ModifierOverflowGuard.TryParseOverflowLimit(
+                "Tried to add more than 081 modifiers! The last modifier will be ignored!", out _));
+
+            // Both distinct limits reach the engine once and are counted separately.
+            Assert.True(guard.Forward(Full81));
+            Assert.False(guard.Forward(Full81));
+            Assert.False(guard.Forward(Full81));
+            Assert.True(guard.Forward(Full4096));
+            Assert.False(guard.Forward(Full4096));
+
+            var reports = guard.DrainReports(Trial1, 5000, activeCap: 4096);
+            Assert.Equal(2, reports.Length);
+            Assert.Equal(new OverflowReport(81, 2, false), reports[0]);
+            Assert.Equal(new OverflowReport(4096, 1, true), reports[1]);
         }
     }
 }

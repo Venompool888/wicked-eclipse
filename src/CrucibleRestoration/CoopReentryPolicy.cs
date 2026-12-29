@@ -79,6 +79,22 @@ namespace CrucibleRestoration
         internal static ReentryDecision CheckLanding(bool changingFloor, bool integrated) =>
             changingFloor || !integrated ? ReentryDecision.Transition : ReentryDecision.Return;
 
+        // Boss Rush reuses BossC across all 7 fights. Wait until BossBucket's
+        // integrated nugget matches the survivor's floor and is active, stable, and not busy.
+        internal static ReentryDecision CheckBossRushLanding(
+            bool changingFloor,
+            bool chunkIntegrated,
+            int floor,
+            long integratedNugget,
+            bool bucketActiveAndStable,
+            bool bucketBusy)
+        {
+            if (changingFloor || !chunkIntegrated) return ReentryDecision.Transition;
+            return BossRushRoomPolicy.IsBucketReadyForRebind(floor, integratedNugget, bucketActiveAndStable, bucketBusy)
+                ? ReentryDecision.Return
+                : ReentryDecision.Transition;
+        }
+
         internal static bool Enabled(PolicyDecision policy, TrialPhase phase, long statue, long source) =>
             policy.IsCoop && phase == TrialPhase.Locked &&
             policy.TrialRules(true, phase, statue, source)?.AllowCoopReentry == true;
@@ -116,9 +132,15 @@ namespace CrucibleRestoration
                 if (member.Character <= 0 || member.Character == returning || !member.InRun || !member.Alive) continue;
                 if (member.InTransit || member.Floor <= 0 || member.Completed != member.Floor - 1 ||
                     member.Floor < deathFloor || (anchor.Floor > 0 && anchor.Floor != member.Floor))
+                {
+                    anchor = default;
                     return ReentryDecision.Transition;
-                // A teammate can already be in combat while another is still at the door.
-                if (anchor.Floor == 0 || member.Started) anchor = member;
+                }
+                // Prefer a fighter over someone still at the door. The selected
+                // character is also used to resolve the repeated arena's spawn.
+                if (anchor.Floor == 0 || (member.Started && !anchor.Started) ||
+                    (member.Started == anchor.Started && member.Character < anchor.Character))
+                    anchor = member;
             }
             return anchor.Floor == 0 ? ReentryDecision.NoSurvivor : ReentryDecision.Return;
         }

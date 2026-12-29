@@ -221,6 +221,23 @@ namespace CrucibleRestorationTests
         }
 
         [Fact]
+        public void RestoreTrackerShouldRestoreOnlyWhenCurrentMessageMatchesInstalledRuntimeMessage()
+        {
+            var tracker = new SpokenMarketRestoreTracker<FakeSubtitle, FakeMessage, FakeTimeline>();
+            var originalMsg = new FakeMessage("original");
+            var runtimeMsg = new FakeMessage("runtime");
+            var foreignMsg = new FakeMessage("third_party");
+            var sub = new FakeSubtitle { Alive = true };
+
+            Assert.True(tracker.Track(new IntPtr(0x5555), sub, originalMsg, null, s => s.Alive, m => ReferenceEquals(m, runtimeMsg), runtimeMsg));
+            var entry = tracker.DrainAll()[0];
+
+            Assert.True(SpokenMarketRestoreTracker<FakeSubtitle, FakeMessage, FakeTimeline>.ShouldRestore(entry, runtimeMsg, ReferenceEquals));
+            Assert.False(SpokenMarketRestoreTracker<FakeSubtitle, FakeMessage, FakeTimeline>.ShouldRestore(entry, foreignMsg, ReferenceEquals));
+            Assert.False(SpokenMarketRestoreTracker<FakeSubtitle, FakeMessage, FakeTimeline>.ShouldRestore(entry, null, ReferenceEquals));
+        }
+
+        [Fact]
         public void MarketDialogueCircuitBreakerTripsAndResetsCleanly()
         {
             long tick = 0;
@@ -245,6 +262,30 @@ namespace CrucibleRestorationTests
             breaker.Reset();
             Assert.True(breaker.CanExecute);
             Assert.Equal(0, breaker.ErrorCount);
+        }
+
+        [Fact]
+        public void PooledSubtitleReusedWithNewNativeMessageUpdatesOriginalMessage()
+        {
+            var tracker = new SpokenMarketRestoreTracker<FakeSubtitle, FakeMessage, FakeTimeline>();
+            var subtitle = new FakeSubtitle { Alive = true };
+            var nativeA = new FakeMessage("nativeA");
+            var runtimeA = new FakeMessage("runtimeA");
+            var nativeB = new FakeMessage("nativeB");
+            var runtimeB = new FakeMessage("runtimeB");
+
+            bool IsRuntime(FakeMessage m) => ReferenceEquals(m, runtimeA) || ReferenceEquals(m, runtimeB);
+
+            Assert.True(tracker.Track(new IntPtr(10), subtitle, nativeA, new FakeTimeline(), s => s.Alive, IsRuntime, runtimeA));
+            // Same pooled subtitle still showing runtimeA must keep original nativeA.
+            Assert.False(tracker.Track(new IntPtr(10), subtitle, runtimeA, null, s => s.Alive, IsRuntime, runtimeA));
+            // Reused pooled subtitle showing a different native message B must update OriginalMessage to B.
+            Assert.True(tracker.Track(new IntPtr(10), subtitle, nativeB, new FakeTimeline(), s => s.Alive, IsRuntime, runtimeB));
+
+            var entries = tracker.DrainAll();
+            Assert.Single(entries);
+            Assert.Same(nativeB, entries[0].OriginalMessage);
+            Assert.Same(runtimeB, entries[0].InstalledMessage);
         }
 
         private sealed class FakeSubtitle

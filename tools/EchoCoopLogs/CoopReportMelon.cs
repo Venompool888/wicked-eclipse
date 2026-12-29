@@ -109,6 +109,10 @@ namespace CrucibleRestoration.Diagnostics
                     safe = "[hooks] installed=Partial";
                 else if (body.StartsWith("[init] Failed to install hooks", StringComparison.Ordinal))
                     safe = "[hooks] installed=False";
+                else if (body.StartsWith("[hooks]", StringComparison.Ordinal))
+                    safe = InvalidHooksFault;
+                else if (body.StartsWith("[coop-runtime]", StringComparison.Ordinal))
+                    safe = CoopTraceFormat.Valid(body) ? body : InvalidRuntimeFault;
                 else if (body.StartsWith("[session] Returned to ", StringComparison.Ordinal)) safe = "[menu]";
                 else if (CoopTraceFormat.IsObservedEvent(body))
                     safe = CoopTraceFormat.Valid(body) ? body : "[unparsed]";

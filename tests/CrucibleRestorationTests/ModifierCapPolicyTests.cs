@@ -340,5 +340,252 @@ namespace CrucibleRestorationTests
             Assert.Equal(expectTraits, traits);
             Assert.Equal(expectEquip, equip);
         }
+
+        [Fact]
+        public void ClassTraitLayout_MatchesSixSlotOpenBetaLayoutAndRejectsOverread()
+        {
+            Assert.Equal(6, ModifierCapPolicy.ClassTraitSlotCount);
+            Assert.Equal(48, ModifierCapPolicy.ClassComponentTraitsBufferSize);
+            Assert.Equal(736, ModifierCapPolicy.ClassComponentAttributeOffset);
+            Assert.True(ModifierCapPolicy.IsClassTraitLayoutValid(752, 688, 48, 736, 8));
+
+            Assert.False(ModifierCapPolicy.IsClassTraitLayoutValid(752, 688, 64, 736, 8));
+            Assert.False(ModifierCapPolicy.IsClassTraitLayoutValid(752, 688, 48, 744, 8));
+            Assert.False(ModifierCapPolicy.IsClassTraitLayoutValid(768, 688, 48, 736, 8));
+            Assert.False(ModifierCapPolicy.IsClassTraitLayoutValid(752, 680, 48, 736, 8));
+            Assert.False(ModifierCapPolicy.IsClassTraitLayoutValid(752, 688, 48, 736, 12));
+
+            var classBytes = new byte[ModifierCapPolicy.ClassComponentNativeSize];
+            for (int slot = 0; slot < 6; slot++)
+                BinaryPrimitives.WriteInt64LittleEndian(classBytes.AsSpan(688 + slot * 8, 8), 0x100 + slot);
+            // Nonzero sentinel bytes in Attribute (736..743), Class (744..747), Refresh+pad (748..751).
+            classBytes.AsSpan(736, 16).Fill(0xAA);
+
+            for (int slot = 0; slot < 6; slot++)
+            {
+                Assert.True(ModifierCapPolicy.TryReadClassTraitGuid(classBytes, slot, out long guid));
+                Assert.Equal(0x100 + slot, guid);
+            }
+            Assert.False(ModifierCapPolicy.TryReadClassTraitGuid(classBytes, 6, out long slot6));
+            Assert.Equal(0, slot6);
+            Assert.False(ModifierCapPolicy.TryReadClassTraitGuid(classBytes, 7, out long slot7));
+            Assert.Equal(0, slot7);
+            Assert.False(ModifierCapPolicy.TryReadClassTraitGuid(classBytes, -1, out _));
+        }
+
+        [Fact]
+        public void PatchOwnershipState_PreservesOriginalRxProtectionWhenForwardRestoreFails()
+        {
+            const uint rx = 0x20;
+            const uint rwx = 0x40;
+            int memValue = 81;
+            uint memProtect = rx;
+            int failRestoreCalls = 1; // Fail the very first restore to RX during forward write.
+            var state = new ModifierCapPolicy.PatchOwnershipState();
+
+            bool Protect(uint next, out uint prev)
+            {
+                prev = memProtect;
+                if (next == rx && failRestoreCalls > 0)
+                {
+                    failRestoreCalls--;
+                    return false;
+                }
+                memProtect = next;
+                return true;
+            }
+
+            int active = state.ApplyVerifiedCap(
+                4096,
+                () => memValue,
+                Protect,
+                v => memValue = v,
+                () => true,
+                rwx);
+
+            // Rollback must restore BOTH 81 AND original RX (0x20), never leaving 0x40!
+            Assert.Equal(81, active);
+            Assert.Equal(81, memValue);
+            Assert.Equal(rx, memProtect);
+            Assert.False(state.HasPendingObligation);
+        }
+
+        [Fact]
+        public void PatchOwnershipState_RetriesPendingFlushAndProtectionEvenWhenBytesAreVanilla()
+        {
+            const uint rx = 0x20;
+            const uint rwx = 0x40;
+            int memValue = 81;
+            uint memProtect = rx;
+            bool allowFlush = false;
+            bool allowRestoreProtect = false;
+            int flushAttempts = 0;
+            var state = new ModifierCapPolicy.PatchOwnershipState();
+
+            bool Protect(uint next, out uint prev)
+            {
+                prev = memProtect;
+                if (next == rx && !allowRestoreProtect) return false;
+                memProtect = next;
+                return true;
+            }
+
+            bool Flush()
+            {
+                flushAttempts++;
+                return allowFlush;
+            }
+
+            // Forward write writes 4096, flush fails, protect restore fails; rollback writes 81, both still fail.
+            Assert.Throws<InvalidOperationException>(() =>
+                state.ApplyVerifiedCap(4096, () => memValue, Protect, v => memValue = v, Flush, rwx));
+
+            Assert.Equal(81, memValue);
+            Assert.Equal(rwx, memProtect);
+            Assert.Equal(rx, state.OriginalProtect);
+            Assert.True(state.FlushPending);
+            Assert.True(state.ProtectRestorePending);
+            Assert.True(state.HasPendingObligation);
+
+            // Retry while flush still fails: MUST NOT early-return true even though memValue == 81.
+            int beforeRetry = flushAttempts;
+            Assert.False(state.TryRestore(() => memValue, Protect, v => memValue = v, Flush, rwx));
+            Assert.Equal(beforeRetry + 1, flushAttempts);
+            Assert.True(state.HasPendingObligation);
+
+            // Now flush succeeds, but RX restore still fails: ownership stays held.
+            allowFlush = true;
+            Assert.False(state.TryRestore(() => memValue, Protect, v => memValue = v, Flush, rwx));
+            Assert.False(state.FlushPending);
+            Assert.True(state.ProtectRestorePending);
+            Assert.Equal(rwx, memProtect);
+            Assert.True(state.HasPendingObligation);
+
+            // Once RX restore succeeds, ownership clears cleanly and page is back at 0x20.
+            allowRestoreProtect = true;
+            Assert.True(state.TryRestore(() => memValue, Protect, v => memValue = v, Flush, rwx));
+            Assert.Equal(81, memValue);
+            Assert.Equal(rx, memProtect);
+            Assert.False(state.HasPendingObligation);
+        }
+
+        [Fact]
+        public void PatchOwnershipState_DoesNotOverwriteForeignValueWhileRestoringOriginalProtect()
+        {
+            const uint rx = 0x20;
+            const uint rwx = 0x40;
+            int memValue = 81;
+            uint memProtect = rx;
+            bool allowRestoreProtect = false;
+            int writes = 0;
+            var state = new ModifierCapPolicy.PatchOwnershipState();
+
+            bool Protect(uint next, out uint prev)
+            {
+                prev = memProtect;
+                if (next == rx && !allowRestoreProtect) return false;
+                memProtect = next;
+                return true;
+            }
+
+            Assert.Throws<InvalidOperationException>(() =>
+                state.ApplyVerifiedCap(4096, () => memValue, Protect, v =>
+                {
+                    writes++;
+                    memValue = 144; // Foreign modification during write.
+                }, () => true, rwx));
+
+            Assert.Equal(1, writes);
+            Assert.Equal(144, memValue);
+            Assert.Equal(rwx, memProtect);
+            Assert.True(state.ProtectRestorePending);
+
+            allowRestoreProtect = true;
+            Assert.False(state.TryRestore(() => memValue, Protect, _ => writes++, () => true, rwx));
+            Assert.Equal(1, writes);
+            Assert.Equal(144, memValue);
+            Assert.Equal(rx, memProtect);
+            Assert.False(state.ProtectRestorePending);
+            Assert.True(state.HasOwnership);
+        }
+
+        [Fact]
+        public void PatchOwnershipState_CleanInstallAndUninstallCycle()
+        {
+            const uint rx = 0x20;
+            const uint rwx = 0x40;
+            int memValue = 81;
+            uint memProtect = rx;
+            int flushes = 0;
+            var state = new ModifierCapPolicy.PatchOwnershipState();
+
+            bool Protect(uint next, out uint prev)
+            {
+                prev = memProtect;
+                memProtect = next;
+                return true;
+            }
+
+            int active = state.ApplyVerifiedCap(4096, () => memValue, Protect, v => memValue = v, () => { flushes++; return true; }, rwx);
+            Assert.Equal(4096, active);
+            Assert.Equal(4096, memValue);
+            Assert.Equal(rx, memProtect);
+            Assert.True(state.HasOwnership);
+            Assert.False(state.FlushPending);
+            Assert.False(state.ProtectRestorePending);
+
+            Assert.True(state.TryRestore(() => memValue, Protect, v => memValue = v, () => { flushes++; return true; }, rwx));
+            Assert.Equal(81, memValue);
+            Assert.Equal(rx, memProtect);
+            Assert.Equal(2, flushes);
+            Assert.False(state.HasPendingObligation);
+        }
+
+        [Fact]
+        public void TryRestoreOnVanillaAttemptsProtectionRestoreEvenWhenFlushFails()
+        {
+            const uint rx = 0x20;
+            const uint rwx = 0x40;
+            int memValue = 81;
+            uint memProtect = rx;
+            int protectRestores = 0;
+            bool allowFlush = false;
+            bool allowProtectRestore = false;
+            var state = new ModifierCapPolicy.PatchOwnershipState();
+
+            bool Protect(uint next, out uint prev)
+            {
+                prev = memProtect;
+                if (next == rx && !allowProtectRestore)
+                {
+                    protectRestores++;
+                    return false;
+                }
+                memProtect = next;
+                if (next == rx) protectRestores++;
+                return true;
+            }
+
+            Assert.Throws<InvalidOperationException>(() =>
+                state.ApplyVerifiedCap(4096, () => memValue, Protect, v => memValue = v, () => allowFlush, rwx));
+            Assert.Equal(81, memValue);
+            Assert.Equal(rwx, memProtect);
+            Assert.True(state.FlushPending);
+            Assert.True(state.ProtectRestorePending);
+
+            // On retry with flush STILL failing, TryRestore must still attempt and complete protection restore.
+            allowProtectRestore = true;
+            int restoresBefore = protectRestores;
+            Assert.False(state.TryRestore(() => memValue, Protect, v => memValue = v, () => allowFlush, rwx));
+            Assert.True(protectRestores > restoresBefore);
+            Assert.Equal(rx, memProtect);
+            Assert.True(state.FlushPending);
+            Assert.False(state.ProtectRestorePending);
+
+            // Once flush succeeds, TryRestore completes cleanly.
+            allowFlush = true;
+            Assert.True(state.TryRestore(() => memValue, Protect, v => memValue = v, () => allowFlush, rwx));
+            Assert.False(state.HasPendingObligation);
+        }
     }
 }

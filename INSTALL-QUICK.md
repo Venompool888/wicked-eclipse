@@ -18,23 +18,24 @@ Launch the game **once** to the main menu so MelonLoader finishes generating `Me
 
 ## 3 · Download & install `CrucibleRestoration.dll`
 
-1. Download **`CrucibleRestoration.dll`** from the Assets section of [Crucible Restoration v1.1.0](https://github.com/Venompool888/wicked-eclipse/releases/tag/v1.1.0).
+1. Download **`CrucibleRestoration.dll`** from the Assets section of [Crucible Restoration v2.0.0](https://github.com/Venompool888/wicked-eclipse/releases/tag/v2.0.0).
 2. Open the Open Beta game's `Mods\` folder (create it next to `NoRestForTheWicked.exe` if missing).
-3. With the game closed, copy `CrucibleRestoration.dll` into `Mods\`, replacing the previous version. Keep only one copy in that folder.
+3. Close the game. Move any old `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`. Copy `CrucibleRestoration.dll` into `Mods/`, replacing any previous version.
 
-## 4 · Upgrade warning & zero-config note
+## 4 · Check the new build
 
-- **Upgrading from `EchoTrialRestoration`?** Exit the game and **delete `Mods\EchoTrialRestoration.dll`** before placing `Mods\CrucibleRestoration.dll`, or both DLLs will load and conflict.
-- **No configuration required.** `CrucibleRestoration v1.1.0` creates zero entries in `UserData/MelonPreferences.cfg` and completely ignores any stale `[EchoTrialRestoration]` or `[CrucibleRestoration]` entries left behind by older versions.
+Launch the game and open `MelonLoader/Latest.log`. Check that the Crucible Restoration `Build:` line shows `2.0.0` and the `[Darak] Built-in` line shows `UseUnbound=True`. If you see `Standalone DarakDualBoss detected`, exit the game, move the standalone DLL out of `Mods/` and restart. Old preferences can stay in place. No configuration changes are required.
+
+To start, finish *Sacrament*, speak to Elsa in the marketplace and follow [*Spoken & Unspoken*](docs/spoken-and-unspoken.md) through Orum’s Masonry to the Atrium. Talk to Elsa, open the Blood Door and activate the Whisper. Once the statues appear, talk to Elsa again to unlock the Echo Trial and Boss Rush. Trials 3 and 4 stay locked.
 
 ## Multiplayer
 
 - All players in a shared realm must run the **exact same `CrucibleRestoration.dll` build**.
-- Check that `Build:` in `MelonLoader/Latest.log` shows `1.1.0` and matches across players. Compare `[coop] parity=` on realm entry. If setup is incomplete, inspect `[coop-runtime]` for the active modifier limit and initialization status before starting a run.
+- Compare `Build:` across players. After everyone joins, compare `[coop] parity=` and all four numbers after `darak=blind-v3/`. If they differ or `darak=unavailable` persists, check for old DLLs and review `[Darak]` and `[coop-runtime]` in the log before entering the pool.
 - The mod excludes matchmaking and instanced realms. Shared realms keep native Trial 1 enemy HP and damage. The [Boss Rush finale](docs/boss-rush.md) uses the same stat changes solo and in co-op.
 
 ## Backup, uninstall, or roll back
 
 1. **Exit the game** and copy your Open Beta save data outside the game and save folders before making changes.
 2. Delete `Mods\CrucibleRestoration.dll` (leaving unrelated mods untouched).
-3. When rolling back to another build, replace the DLL rather than keeping two versions side by side. Remember that removing or rolling back a DLL does not roll back your save.
+3. When rolling back to another build, replace the DLL and keep only one copy. Remember that removing or rolling back a DLL does not roll back your save.

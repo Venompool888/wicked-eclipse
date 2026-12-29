@@ -17,10 +17,10 @@ namespace CrucibleRestoration
         private delegate int PlayNative(nint manager, uint playingId, nint sequence, nint host, nint transition);
 
         private static readonly BossRushAudioPolicy Policy = new();
+        private static readonly BossRushAudioPolicy.HookLifecycle Hook = new();
         private static readonly PlayNative Callback = Dispatch;
         private static NativeHook<PlayNative> _hook;
-        private static nint _original, _contains;
-        private static int _inFlight;
+        private static nint _contains;
         private static long _nextReport;
         private static long _reportedPlaylist;
         private static bool _viewFault;
@@ -52,17 +52,17 @@ namespace CrucibleRestoration
                 _contains = sound.BaseAddress + BossRushAudioPolicy.ContainsRva;
                 var detour = Marshal.GetFunctionPointerForDelegate(Callback);
                 _hook = new NativeHook<PlayNative>(target, detour);
+                Hook.MarkAttachStarted();
                 _hook.Attach();
                 nint trampoline = _hook.TrampolineHandle;
-                if (!_hook.IsHooked || trampoline == 0 || trampoline == target || trampoline == detour)
-                    throw new InvalidOperationException();
-                Volatile.Write(ref _original, trampoline);
+                if (!_hook.IsHooked || !Hook.TryPublish(trampoline, target, detour))
+                    throw new InvalidOperationException("Invalid playback hook trampoline.");
                 log.EnqueueInfo("[boss-audio] ready build=27657695 scope=all-trials");
                 BossRushAudioTrace.Install(Policy, Image(game), Image(sound), sound.BaseAddress, log);
             }
             catch (Exception ex)
             {
-                Shutdown();
+                RollbackInstall(log);
                 log.EnqueueWarning($"[boss-audio] disabled ({ex.GetType().Name})");
             }
         }
@@ -75,23 +75,27 @@ namespace CrucibleRestoration
         private static void Observe(Frame frame)
         {
             if (frame == null) return;
+            long ownerSessionId = frame.Game != null ? frame.Game.Pointer.ToInt64() : 0;
+            if (ownerSessionId == 0) return;
+            long epoch = Policy.SessionEpoch;
+            long frameNumber = frame.Number;
             long source = InfiniteDungeonAPI.GetSourcePlaylist(frame).Id.Value;
-            if (source == 0) Policy.Clear();
-            else Policy.Observe(source, (TrialPhase)InfiniteDungeonAPI.GetDungeonState(frame));
+            var phase = source == 0 ? TrialPhase.Finished : (TrialPhase)InfiniteDungeonAPI.GetDungeonState(frame);
+            Policy.Observe(epoch, frameNumber, source, phase, ownerSessionId);
         }
 
         // Generation and forced transfers can precede the next view update.
         internal static void OnTransition(Frame frame)
         {
-            if (Volatile.Read(ref _original) == IntPtr.Zero) return;
+            if (Hook.Original == IntPtr.Zero) return;
             try { if (frame.IsVerified) Observe(frame); }
             catch (Exception) { /* Retry from the view without affecting simulation. */ }
         }
 
         internal static void Update(bool inRealm, DiagnosticLogBuffer log)
         {
-            if (Volatile.Read(ref _original) == IntPtr.Zero) return;
-            if (!inRealm) Clear();
+            if (Hook.Original == IntPtr.Zero) return;
+            if (!inRealm) InvalidateSession();
             else
             {
                 try
@@ -118,47 +122,100 @@ namespace CrucibleRestoration
 
         internal static void Clear() => Policy.Clear();
 
+        // Advance monotonic sessionEpoch and clear scope without requiring a recognized menu scene.
+        internal static void InvalidateSession(long newOwnerSessionId = 0) => Policy.InvalidateSession(newOwnerSessionId);
+
         private static int Dispatch(nint manager, uint playingId, nint sequence, nint host, nint transition)
         {
-            Interlocked.Increment(ref _inFlight);
+            if (!Hook.TryEnter(out nint original)) return BossRushAudioPolicy.Failed;
             try
             {
-                nint original = Volatile.Read(ref _original);
-                if (original == 0) return BossRushAudioPolicy.Failed;
                 return Policy.Dispatch(Environment.TickCount64, (delegate* unmanaged<nint, uint, byte>)_contains,
                     (delegate* unmanaged<nint, uint, nint, nint, nint, int>)original,
                     manager, playingId, sequence, host, transition);
             }
-            finally { Interlocked.Decrement(ref _inFlight); }
+            finally { Hook.Exit(); }
         }
 
         private static void Report(DiagnosticLogBuffer log, bool flush = false)
         {
-            int limit = flush ? 64 : 16;
-            for (int i = 0; i < limit && Policy.Trace.TryRead(out string message); i++)
-                log.EnqueueWarning(message);
             long now = Environment.TickCount64;
+            Policy.Trace.Drain(now, 64, log.EnqueueWarning);
             if (!flush && now < _nextReport) return;
             _nextReport = now + 10000;
             int forwarded = Policy.TakeForwarded();
             int skipped = Policy.TakeSkipped();
             int linked = Policy.Trace.TakeLinked();
             int dropped = Policy.Trace.TakeDropped();
+            int slotDropped = Policy.Trace.TakeSlotDropped();
+            int suppressed = Policy.Trace.TakeSuppressed();
             int faults = BossRushAudioTrace.TakeFaults();
             if (faults != 0) log.EnqueueWarning($"[boss-audio] trace faults={faults}");
-            if (forwarded != 0 || skipped != 0 || linked != 0 || dropped != 0)
-                log.EnqueueInfo($"[boss-audio] checked={forwarded + skipped} skipped={skipped} linked={linked} dropped={dropped}");
+            if (forwarded != 0 || skipped != 0 || linked != 0 || dropped != 0 || slotDropped != 0 || suppressed != 0)
+                log.EnqueueInfo($"[boss-audio] checked={forwarded + skipped} skipped={skipped} linked={linked} dropped={dropped} slotDropped={slotDropped} suppressed={suppressed}");
         }
 
+        // Mid-game installation rollback: clear policy first, keep any validated trampoline
+        // passing through if detach cannot complete safely, and never swallow failed detach.
+        private static void RollbackInstall(DiagnosticLogBuffer log)
+        {
+            InvalidateSession();
+            BossRushAudioTrace.Shutdown(log);
+            var result = DetachHook();
+            switch (result)
+            {
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.Detached:
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.NotAttached:
+                    _hook = null;
+                    _contains = 0;
+                    break;
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.DeferredInFlight:
+                    log?.EnqueueWarning("[boss-audio] install rollback deferred (in-flight callers); pass-through retained");
+                    break;
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.FailedRetainedPassThrough:
+                    log?.EnqueueWarning("[boss-audio] install rollback detach failed; validated pass-through retained");
+                    break;
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.FailedInvalidTrampoline:
+                    log?.EnqueueWarning("[boss-audio] install rollback detach failed with invalid trampoline");
+                    break;
+            }
+        }
+
+        // Process-exit shutdown: clear policy first and only clear _original after confirmed detach.
         internal static void Shutdown(DiagnosticLogBuffer log = null)
         {
-            Clear();
-            BossRushAudioTrace.Shutdown();
-            Interlocked.Exchange(ref _original, IntPtr.Zero);
+            InvalidateSession();
+            BossRushAudioTrace.Shutdown(log);
             if (log != null) Report(log, flush: true);
-            // At process exit never release a trampoline still in use by the sound thread.
-            if (Volatile.Read(ref _inFlight) != 0) return;
-            try { _hook?.Detach(); } catch { }
+            var result = DetachHook();
+            switch (result)
+            {
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.Detached:
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.NotAttached:
+                    _hook = null;
+                    _contains = 0;
+                    break;
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.DeferredInFlight:
+                    log?.EnqueueWarning("[boss-audio] shutdown detach deferred (in-flight callers); pass-through retained");
+                    break;
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.FailedRetainedPassThrough:
+                    log?.EnqueueWarning("[boss-audio] shutdown detach failed; validated pass-through retained");
+                    break;
+                case BossRushAudioPolicy.HookLifecycle.DetachResult.FailedInvalidTrampoline:
+                    log?.EnqueueWarning("[boss-audio] shutdown detach failed with invalid trampoline");
+                    break;
+            }
+        }
+
+        private static BossRushAudioPolicy.HookLifecycle.DetachResult DetachHook()
+        {
+            var hook = _hook;
+            return Hook.TryDetach(() =>
+            {
+                if (hook == null) return true;
+                hook.Detach();
+                return !hook.IsHooked;
+            });
         }
     }
 }

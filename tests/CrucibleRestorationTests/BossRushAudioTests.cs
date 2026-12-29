@@ -191,5 +191,240 @@ namespace CrucibleRestorationTests
             Assert.False(BossRushAudioPolicy.Compatible(Array.Empty<byte>(), Array.Empty<byte>()));
             Assert.False(BossRushAudioPolicy.Compatible(new byte[512], new byte[0x36D000]));
         }
+
+        [Fact]
+        public void StaleEpochAndFrameObservationsAreRejectedAtomically()
+        {
+            var policy = new BossRushAudioPolicy();
+            long epoch = policy.SessionEpoch;
+            Assert.True(policy.Observe(epoch, 500, CoopTrialPolicy.FirstPlaylist, TrialPhase.Generating));
+            var run = policy.Current;
+            Assert.NotNull(run);
+
+            // Lagging source==0 frame 499 must not clear newer frame 500.
+            Assert.False(policy.Observe(epoch, 499, 0, TrialPhase.Finished));
+            Assert.Same(run, policy.Current);
+            Assert.True(policy.State.Generating);
+
+            // Lagging Locked frame 499 must not flap Generating -> Open/Locked -> Generating or mint a new Run.
+            Assert.False(policy.Observe(epoch, 499, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked));
+            Assert.True(policy.Observe(epoch, 500, CoopTrialPolicy.FirstPlaylist, TrialPhase.Generating));
+            Assert.Same(run, policy.Current);
+
+            // Newer Finished frame 600 clears and resets Generating; lagging Locked frame 599 must not re-arm.
+            Assert.True(policy.Observe(epoch, 600, CoopTrialPolicy.FirstPlaylist, TrialPhase.Finished));
+            Assert.Null(policy.Current);
+            Assert.False(policy.State.Generating);
+            Assert.False(policy.Observe(epoch, 599, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked));
+            Assert.Null(policy.Current);
+
+            // Same-frame Locked after explicit clear on frame 600 must not re-arm.
+            Assert.False(policy.Observe(epoch, 600, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked));
+            Assert.Null(policy.Current);
+
+            // Intra-frame regression (Open -> stale Generating on same frame) is rejected.
+            Assert.True(policy.Observe(epoch, 601, CoopTrialPolicy.FirstPlaylist, TrialPhase.Open));
+            var nextRun = policy.Current;
+            Assert.False(policy.Observe(epoch, 601, CoopTrialPolicy.FirstPlaylist, TrialPhase.Generating));
+            Assert.Same(nextRun, policy.Current);
+        }
+
+        [Fact]
+        public void ClearResetsGeneratingFlagAndMintsFreshRun()
+        {
+            var policy = new BossRushAudioPolicy();
+            policy.Observe(CoopTrialPolicy.FirstPlaylist, TrialPhase.Generating);
+            var first = policy.Current;
+            Assert.NotNull(first);
+            Assert.True(policy.State.Generating);
+
+            policy.Clear();
+            Assert.Null(policy.Current);
+            Assert.False(policy.State.Generating);
+
+            policy.Observe(CoopTrialPolicy.FirstPlaylist, TrialPhase.Generating);
+            var second = policy.Current;
+            Assert.NotNull(second);
+            Assert.NotSame(first, second);
+        }
+
+        [Fact]
+        public void InvalidateSessionAdvancesEpochRejectsOldFramesAndAllowsNewSession()
+        {
+            var policy = new BossRushAudioPolicy();
+            long epoch1 = policy.SessionEpoch;
+            Assert.True(policy.Observe(epoch1, 1000, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked));
+            var oldRun = policy.Current;
+            Assert.NotNull(oldRun);
+
+            // Sustained null view (no observation) keeps protection active for short streaming gaps.
+            Assert.Same(oldRun, policy.Current);
+
+            // Authoritative disconnect/replacement clears scope without requiring a menu scene.
+            long epoch2 = policy.InvalidateSession();
+            Assert.Equal(epoch1 + 1, epoch2);
+            Assert.Null(policy.Current);
+            Assert.False(policy.State.Generating);
+            Assert.Equal(0, policy.Playlist);
+
+            // Stale frame from previous epoch is rejected.
+            Assert.False(policy.Observe(epoch1, 1001, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked));
+            Assert.Null(policy.Current);
+
+            // New session starting at low frame number 1 on the same playlist gets a fresh Run identity.
+            Assert.True(policy.Observe(epoch2, 1, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked));
+            Assert.NotNull(policy.Current);
+            Assert.NotSame(oldRun, policy.Current);
+        }
+
+        [Fact]
+        public void HookLifecycleNeverPublishesInvalidTrampolineOrClearsBeforeConfirmedDetach()
+        {
+            nint target = 0x10000;
+            nint detour = 0x20000;
+            nint trampoline = 0x30000;
+
+            Assert.False(BossRushAudioPolicy.IsValidTrampoline(0, target, detour));
+            Assert.False(BossRushAudioPolicy.IsValidTrampoline(target, target, detour));
+            Assert.False(BossRushAudioPolicy.IsValidTrampoline(detour, target, detour));
+            Assert.True(BossRushAudioPolicy.IsValidTrampoline(trampoline, target, detour));
+
+            // Invalid trampoline is never published; failed mid-game detach reports FailedInvalidTrampoline.
+            var invalid = new BossRushAudioPolicy.HookLifecycle();
+            invalid.MarkAttachStarted();
+            Assert.False(invalid.TryPublish(0, target, detour));
+            Assert.Equal(0, invalid.Original);
+            Assert.True(invalid.HasInvalidAttached);
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.FailedInvalidTrampoline,
+                invalid.TryDetach(() => throw new InvalidOperationException("boom")));
+            Assert.Equal(0, invalid.Original);
+            Assert.False(invalid.IsDetaching);
+
+            // Valid trampoline is retained for pass-through when in-flight or when detach fails/throws.
+            var lifecycle = new BossRushAudioPolicy.HookLifecycle();
+            lifecycle.MarkAttachStarted();
+            Assert.True(lifecycle.TryPublish(trampoline, target, detour));
+            Assert.True(lifecycle.TryEnter(out nint entered));
+            Assert.Equal(trampoline, entered);
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.DeferredInFlight,
+                lifecycle.TryDetach(() => true));
+            Assert.Equal(trampoline, lifecycle.Original);
+            lifecycle.Exit();
+
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.FailedRetainedPassThrough,
+                lifecycle.TryDetach(() => throw new InvalidOperationException("detach failed")));
+            Assert.Equal(trampoline, lifecycle.Original);
+            Assert.False(lifecycle.IsDetaching);
+
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.FailedRetainedPassThrough,
+                lifecycle.TryDetach(() => false));
+            Assert.Equal(trampoline, lifecycle.Original);
+            Assert.False(lifecycle.IsDetaching);
+
+            // Only confirmed detach clears Original.
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.Detached,
+                lifecycle.TryDetach(() => true));
+            Assert.Equal(0, lifecycle.Original);
+            Assert.False(lifecycle.IsAttached);
+            Assert.False(lifecycle.IsDetaching);
+        }
+
+        [Fact]
+        public void HookLifecycleBlocksEntryWhileDetachingAndPreventsConcurrentDetach()
+        {
+            var lifecycle = new BossRushAudioPolicy.HookLifecycle();
+            lifecycle.MarkAttachStarted();
+            Assert.True(lifecycle.TryPublish(0x30000, 0x10000, 0x20000));
+
+            int enteredWhileDetaching = 0;
+            bool detachCompleted = false;
+            var insideDetach = new System.Threading.ManualResetEventSlim(false);
+            var releaseDetach = new System.Threading.ManualResetEventSlim(false);
+
+            var detachTask = System.Threading.Tasks.Task.Run(() =>
+            {
+                return lifecycle.TryDetach(() =>
+                {
+                    insideDetach.Set();
+                    releaseDetach.Wait(2000);
+                    detachCompleted = true;
+                    return true;
+                });
+            });
+
+            Assert.True(insideDetach.Wait(2000));
+            Assert.False(lifecycle.TryEnter(out _));
+            if (lifecycle.TryEnter(out _)) enteredWhileDetaching++;
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.DeferredInFlight,
+                lifecycle.TryDetach(() => true));
+            releaseDetach.Set();
+
+            Assert.Equal(BossRushAudioPolicy.HookLifecycle.DetachResult.Detached, detachTask.Result);
+            Assert.True(detachCompleted);
+            Assert.Equal(0, enteredWhileDetaching);
+            Assert.Equal(0, lifecycle.Original);
+            Assert.Equal(0, lifecycle.InFlight);
+        }
+
+        [Fact]
+        public void LateOldSessionCallbackCannotStampHighFrameIntoNewEpoch()
+        {
+            const long gameA = 0x100000;
+            const long gameB = 0x200000;
+            var policy = new BossRushAudioPolicy();
+            long epoch1 = policy.SessionEpoch;
+            Assert.True(policy.Observe(epoch1, 5000, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+
+            // Invalidate without knowing gameB yet.
+            long epoch2 = policy.InvalidateSession();
+            Assert.Equal(epoch1 + 1, epoch2);
+
+            // Late frame from gameA arriving after invalidation even reading epoch2 must be rejected.
+            Assert.False(policy.Observe(epoch2, 5001, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            Assert.Null(policy.Current);
+            Assert.False(policy.State.HasFrame);
+
+            // New session gameB at low frame 1 is accepted cleanly.
+            Assert.True(policy.Observe(epoch2, 1, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameB));
+            Assert.NotNull(policy.Current);
+            Assert.Equal(1, policy.State.VerifiedFrame);
+        }
+
+        [Fact]
+        public void ZeroOwnerSessionIdCannotBypassOwnedOrInvalidatedEpochAndReusedPointerAcceptedAfterMenu()
+        {
+            const long gameA = 0x100000;
+            const long gameB = 0x200000;
+            var policy = new BossRushAudioPolicy();
+            long epoch1 = policy.SessionEpoch;
+            Assert.True(policy.Observe(epoch1, 100, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            var runA = policy.Current;
+            Assert.NotNull(runA);
+
+            // ownerSessionId == 0 must not poison or clear an owned session.
+            Assert.False(policy.Observe(epoch1, 200, 0, TrialPhase.Finished, ownerSessionId: 0));
+            Assert.Same(runA, policy.Current);
+
+            // A -> B replacement rejects late A and rejects ownerSessionId == 0 in epoch2.
+            long epoch2 = policy.InvalidateSession(gameB);
+            Assert.False(policy.Observe(epoch2, 500, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            Assert.False(policy.Observe(epoch2, 500, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, ownerSessionId: 0));
+            Assert.True(policy.Observe(epoch2, 1, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameB));
+
+            // Consecutive menu loads (A -> 0 -> 0) keep rejecting stale A until a new realm enters.
+            var reused = new BossRushAudioPolicy();
+            long e1 = reused.SessionEpoch;
+            Assert.True(reused.Observe(e1, 400, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            long e2 = reused.InvalidateSession(0);
+            Assert.False(reused.Observe(e2, 401, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, ownerSessionId: 0));
+            Assert.False(reused.Observe(e2, 401, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            long e3 = reused.InvalidateSession(0);
+            Assert.False(reused.Observe(e3, 402, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            // Entering a new realm (even if the OS/runtime reused pointer A) accepts A cleanly.
+            long e4 = reused.InvalidateSession(gameA);
+            Assert.True(reused.Observe(e4, 1, CoopTrialPolicy.FirstPlaylist, TrialPhase.Locked, gameA));
+            Assert.NotNull(reused.Current);
+            Assert.Equal(1, reused.State.VerifiedFrame);
+        }
     }
 }

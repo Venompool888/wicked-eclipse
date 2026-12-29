@@ -42,6 +42,7 @@ namespace CrucibleRestoration
                 int genEntrySize = RequireValueSize<InfiniteDungeonGeneratedPlaylistEntry>();
                 int qlistCountOffset = RequireFieldOffset<QListInternal>("_count");
                 int qlistItemsOffset = RequireFieldOffset<QListInternal>("_items");
+                int qbufLengthOffset = RequireFieldOffset<QBuffer>("Length");
                 int qbufStrideOffset = RequireFieldOffset<QBuffer>("Stride");
                 int qbufPtrOffset = RequireFieldOffset<QBuffer>("Ptr");
 
@@ -58,7 +59,8 @@ namespace CrucibleRestoration
                     GeneratedEntrySize: genEntrySize,
                     QListCountOffset: qlistCountOffset,
                     QListStrideOffset: qlistItemsOffset + qbufStrideOffset,
-                    QListItemsOffset: qlistItemsOffset + qbufPtrOffset);
+                    QListItemsOffset: qlistItemsOffset + qbufPtrOffset,
+                    QListCapacityOffset: qlistItemsOffset + qbufLengthOffset);
 
                 if (!spec.IsValid(out string reason))
                 {
@@ -134,24 +136,29 @@ namespace CrucibleRestoration
                 throw new InvalidOperationException($"FloorShuffler pointer delta {shufflerDelta} != expected {_layout.StateFloorShufflerOffset}.");
             }
 
-            byte* heap = (byte*)(IntPtr)frame.ResolveList(new Ptr(0));
             int shufflesOffset = *(int*)(shuffler + _layout.ShufflerListPtrOffset);
-            if (heap == null)
+            if (shufflesOffset == 0) return;
+            var frameHeap = frame.Heap;
+            if (frameHeap == null)
             {
-                throw new InvalidOperationException("Frame.ResolveList(0) returned null.");
+                throw new InvalidOperationException("Frame.Heap is unavailable.");
             }
 
-            if (shufflesOffset != 0)
-            {
-                byte* listPtr = (byte*)(IntPtr)frame.ResolveList(new Ptr(shufflesOffset));
-                if (listPtr - heap != shufflesOffset)
-                {
-                    throw new InvalidOperationException("Frame.ResolveList(shufflesOffset) mismatch against heap base.");
-                }
-            }
-
+            // Quantum uses a segmented PageBasedHeap: resolve each QList header via
+            // ResolveList and each backing buffer via Heap.Void independently.
+            // Orphaned nested ShuffledFloors allocations are intentionally left intact
+            // rather than partially freed without a verified native QList release helper
+            // (bounded to rare offline playlist-switch heals).
             var healed = new List<FloorShufflerGuardPolicy.HealRecord>();
-            if (!FloorShufflerGuardPolicy.TryHeal(heap, shufflesOffset, _layout, specific, healed, out string healError))
+            if (!FloorShufflerGuardPolicy.TryHeal(
+                    off => (byte*)(IntPtr)frame.ResolveList(new Ptr(off)),
+                    off => (byte*)frameHeap.Void(new Ptr(off)),
+                    shufflesOffset,
+                    _layout,
+                    specific,
+                    healed,
+                    out string healError,
+                    releaseOrphanedFloorList: null))
             {
                 throw new InvalidOperationException(healError ?? "Unknown heal failure.");
             }

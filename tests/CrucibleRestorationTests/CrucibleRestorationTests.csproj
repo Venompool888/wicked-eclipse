@@ -5,6 +5,8 @@
     <RootNamespace>CrucibleRestorationTests</RootNamespace>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Replace the test SDK's empty Main with the local TCP replay worker. -->
+    <GenerateProgramFile>false</GenerateProgramFile>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -21,6 +23,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\CrucibleRestoration\BossRush*Policy.cs" Link="Source\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\CrucibleRestoration\BossRushRooms.cs" Link="Source\BossRushRooms.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\BrokenVow*Policy.cs" Link="Source\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\CrucibleRestoration\EchoTrialConfig.cs" Link="Source\EchoTrialConfig.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\QuestGateEvaluator.cs" Link="Source\QuestGateEvaluator.cs" />
@@ -35,6 +38,7 @@
     <Compile Include="..\..\src\CrucibleRestoration\CoopConfigParity.cs" Link="Source\CoopConfigParity.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\TrialEnemyPolicy.cs" Link="Source\TrialEnemyPolicy.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\CoopReentryPolicy.cs" Link="Source\CoopReentryPolicy.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\CoopTransferRoster.cs" Link="Source\CoopTransferRoster.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\EchoBagPolicy.cs" Link="Source\EchoBagPolicy.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\TrialFallPolicy.cs" Link="Source\TrialFallPolicy.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\BoonArchive.cs" Link="Source\BoonArchive.cs" />
@@ -42,6 +46,24 @@
     <Compile Include="..\..\src\CrucibleRestoration\DiagnosticLogBuffer.cs" Link="Source\DiagnosticLogBuffer.cs" />
     <Compile Include="..\..\src\CrucibleRestoration\Diagnostics\*.cs" Link="Source\Diagnostics\%(Filename)%(Extension)" />
     <Compile Include="..\..\tools\EchoCoopLogs\CoopReport*.cs" Link="Tool\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\*Policy.cs" Link="Source\Darak\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\DualHud.cs" Link="Source\Darak\DualHud.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\HeadView.cs" Link="Source\Darak\HeadView.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\HeadLanding.cs" Link="Source\Darak\HeadLanding.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\CombatTargets.cs" Link="Source\Darak\CombatTargets.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\CombatBinding.cs" Link="Source\Darak\CombatBinding.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\CombatLog.cs" Link="Source\Darak\CombatLog.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\EncounterPhase.cs" Link="Source\Darak\EncounterPhase.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\EncounterStats.cs" Link="Source\Darak\EncounterStats.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\DarakAssetReceipt.cs" Link="Source\Darak\DarakAssetReceipt.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\ParryLink.cs" Link="Source\Darak\ParryLink.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\UnboundCombat.cs" Link="Source\Darak\UnboundCombat.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\Tempo.cs" Link="Source\Darak\Tempo.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\BlindCombat.cs" Link="Source\Darak\BlindCombat.cs" />
+    <Compile Include="..\..\src\CrucibleRestoration\Darak\BlindDamage.cs" Link="Source\Darak\BlindDamage.cs" />
   </ItemGroup>
 
   <ItemGroup>

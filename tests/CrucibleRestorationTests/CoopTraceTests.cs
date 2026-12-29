@@ -89,9 +89,35 @@ namespace CrucibleRestorationTests
         [InlineData("[coop-runtime] requested=144 active=unknown recovery=True entrance=False")]
         [InlineData("[coop-runtime] requested=4096 active=4096 recovery=True entrance=True")]
         [InlineData("[hooks] installed=Partial")]
+        [InlineData("[fault] site=runtime")]
+        [InlineData("[fault] site=hooks")]
+        [InlineData("[coop-rescue] frame=123 hero=2 allowDowned=True floor=5")]
+        [InlineData("[coop-rescue] frame=123 hero=2 keptInRun=True floor=5")]
+        [InlineData("[coop-rescue] frame=123 floor=5 safeGround=False")]
+        [InlineData("[coop-rescue] frame=123 floor=5 safeGround=True recorded=True")]
+        [InlineData("[coop-dive] frame=123 hero=2 clearedStaleTarget=99")]
+        [InlineData("[boss-drop] frame=123 entity=45 originalRaw=65536 -> 0")]
+        [InlineData("[boss-hud] bars=1->2 executionerSlot=0 shieldSlot=1")]
+        [InlineData("[coop-arrival] frame=245 hero=4 action=Join index=1 chunk=123 spawn=456 accepted=True")]
+        [InlineData("[coop-arrival] frame=245 hero=4 rimReturn=True reason=pool-state")]
+        [InlineData("[coop-arrival] frame=245 hero=4 rimReturn=False reason=missing-spawn missingSpawn=True")]
+        [InlineData("[coop-arrival] frame=245 hero=4 rimReturn=False reason=exception notLobby=True")]
+        [InlineData("[boss-hud] bars=0->1 executionerSlot=-1 shieldSlot=-1")]
         public void KnownShapesAreAccepted(string value)
         {
             Assert.True(CoopTraceFormat.Valid(value));
+        }
+
+        [Theory]
+        [InlineData("[coop-rescue] frame=123 hero=2 allowDowned=True floor=5", true)]
+        [InlineData("[coop-dive] frame=123 hero=2 clearedStaleTarget=99", true)]
+        [InlineData("[boss-drop] frame=123 entity=45 originalRaw=65536 -> 0", true)]
+        [InlineData("[boss-drop] enemy drop override failed (NullReferenceException)", false)]
+        [InlineData("[boss-hud] bars=1->2 executionerSlot=0 shieldSlot=1", true)]
+        [InlineData("[boss-hud] update failed (Exception), retrying", false)]
+        public void NewTraceEventObservationFilterMatchesOnlyStructuredPayloads(string value, bool expectedObserved)
+        {
+            Assert.Equal(expectedObserved, CoopTraceFormat.IsObservedEvent(value));
         }
 
         [Theory]

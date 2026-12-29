@@ -132,6 +132,7 @@ namespace CrucibleRestoration.Diagnostics
             using (source)
             {
                 long pollAt = 0, lastGapAt = -1;
+                int reportedOversized = 0;
                 bool observed = false, readFailed = source == null, truncationReported = false;
                 Action<int, string> output = (at, msg) => Write(writer, at, msg);
                 while (_state == RecorderState.Recording)
@@ -143,7 +144,7 @@ namespace CrucibleRestoration.Diagnostics
                     if (now < pollAt && !done) continue;
                     pollAt = now + 750;
                     int lost = Interlocked.Exchange(ref _dropped, 0);
-                    if (lost > 0) Write(writer, Now, $"[lost] count={lost}");
+                    if (lost > 0) Write(writer, Now, $"[lost] count={lost} source=queue");
                     int skipped = Interlocked.Exchange(ref _skippedStreaming, 0);
                     if (skipped > 0) Write(writer, Now, $"[stream-skip] count={skipped}");
                     if (!readFailed && !engine.Stopped)
@@ -156,6 +157,12 @@ namespace CrucibleRestoration.Diagnostics
                     {
                         Write(writer, Now, engine.Verified ? "[engine] status=verified" : "[engine] status=unavailable");
                         observed = true;
+                    }
+                    int oversizedDelta = engine.DroppedLines - reportedOversized;
+                    if (oversizedDelta > 0)
+                    {
+                        reportedOversized = engine.DroppedLines;
+                        Write(writer, Now, $"[lost] count={oversizedDelta} source=engine");
                     }
                     if (!truncationReported && (engine.Truncated || (readFailed && engine.Verified)))
                     {

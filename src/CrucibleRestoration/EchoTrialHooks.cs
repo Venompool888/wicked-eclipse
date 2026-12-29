@@ -52,6 +52,11 @@ namespace CrucibleRestoration
         private static NativeHook<CanUseFoodBagNative> _canUseFoodBagHook;
         private static CrucibleWantsToPerformActionNative _crucibleWantsActionTrampoline;
         private static CanUseFoodBagNative _canUseFoodBagTrampoline;
+        private static int _crucibleWantsActionInFlight;
+        private static int _canUseFoodBagInFlight;
+        private static int _crucibleWantsActionDetaching;
+        private static int _canUseFoodBagDetaching;
+        private static readonly BoonScreenHealControlTracker _boonHealTracker = new();
         private static int _updateParamsInputOffset = -1;
 
         private static PatchOwner _harmony;
@@ -72,6 +77,7 @@ namespace CrucibleRestoration
         private static HookCircuitBreaker _directSacrificeBreaker;
         private static HookCircuitBreaker _shufflerBreaker;
         private static HookCircuitBreaker _stageModifierBreaker;
+        private static HookCircuitBreaker _floorHudBreaker;
         private static HookCircuitBreaker _seneschalRoomBreaker;
         private static HookCircuitBreaker _foodHealBreaker;
         private static HookCircuitBreaker _traceHealBlockBreaker;
@@ -158,21 +164,25 @@ namespace CrucibleRestoration
                     InstallBrokenVowStats(harmony);
                     InstallBrokenVowShieldClaw(harmony);
                     InstallBossRushHud(harmony);
+                    BossRushMusic.Install(harmony, _logBuffer, _config);
+                }
+
+                if (_config.HookPoolDive)
+                {
+                    // EnterCrucible inherits this unique update in both solo and shared realms.
+                    if (sizeof(InteractionInstanceData) != 0x38 || sizeof(EntityRef) != 8 ||
+                        !MatchesUnboxedField<InteractionInstanceData>(
+                            nameof(InteractionInstanceData.InteractableEntityRef), 0x30))
+                        throw new InvalidOperationException("Incompatible OpenBeta pool interaction layout.");
+                    PatchRequired(harmony, typeof(TeleportToLocationActionData), "Update",
+                        new[] { typeof(Frame), typeof(EntityRef), typeof(Il2CppPhoton.Deterministic.FP) },
+                        typeof(void), prefix: nameof(PrefixPoolDiveUpdate));
                 }
 
                 if (_config.AllowMultiplayer || BossRushPolicy.Enabled(_config))
                 {
                     if (_config.AllowMultiplayer)
                     {
-                        // 27653031: unique 0x3A7C1B0. EnterCrucible inherits this update.
-                        if (sizeof(InteractionInstanceData) != 0x38 || sizeof(EntityRef) != 8 ||
-                            !MatchesUnboxedField<InteractionInstanceData>(
-                                nameof(InteractionInstanceData.InteractableEntityRef), 0x30))
-                            throw new InvalidOperationException("Incompatible OpenBeta pool interaction layout.");
-                        PatchRequired(harmony, typeof(TeleportToLocationActionData), "Update",
-                            new[] { typeof(Frame), typeof(EntityRef), typeof(Il2CppPhoton.Deterministic.FP) },
-                            typeof(void), prefix: nameof(PrefixPoolDiveUpdate));
-
                         // The director's OnPlayerDied signal can precede both the
                         // LastDeathPosition write and the native rescue trigger.
                         PatchRequired(harmony, typeof(HeroData), "OnCharacterDied",
@@ -203,15 +213,13 @@ namespace CrucibleRestoration
                     }
                     if (_config.AllowMultiplayer && (_config.AllowCoopReentry || BossRushPolicy.Enabled(_config)))
                     {
-                        if (_config.AllowCoopReentry && RecoveryEnabled)
-                        {
+                        if (_config.HookBossRushCoop || _config.AllowCoopReentry && RecoveryEnabled)
                             PatchRequired(harmony, typeof(InfiniteDungeonDirector), "Update", new[] { typeof(Frame) },
                                 typeof(void), postfix: nameof(PostfixTrialRecoveryUpdate));
-                            if (_config.DropEchoBag)
-                                PatchRequired(harmony, typeof(InfiniteDungeonAPI), "AwardExperiencePoints",
-                                    new[] { typeof(Frame), typeof(RuntimeCharacterReference), typeof(int) },
-                                    typeof(void), prefix: nameof(PrefixFirstFloorAward));
-                        }
+                        if (_config.AllowCoopReentry && _config.DropEchoBag)
+                            PatchRequired(harmony, typeof(InfiniteDungeonAPI), "AwardExperiencePoints",
+                                new[] { typeof(Frame), typeof(RuntimeCharacterReference), typeof(int) },
+                                typeof(void), prefix: nameof(PrefixFirstFloorAward));
                         // 27653031, unique RVA 0x4E442E8. GetInteractionHintText is shared.
                         PatchRequired(harmony, typeof(CrucibleEntrancePoolInteractableDataAsset), "ShowInteractionHint",
                             new[] { typeof(Frame), typeof(EntityRef), typeof(EntityRef) }, typeof(bool),
@@ -263,6 +271,9 @@ namespace CrucibleRestoration
                 // Resolve the full entrance layout before a verified frame can
                 // write the exterior without being able to check the floor.
                 bool entranceReady = false;
+                StreamingPayloadBridge.RollbackFailureHandler = (primary, rollback) =>
+                    _logBuffer?.EnqueueWarning(
+                        $"[boss-rush] Director payload rollback failed ({rollback.GetType().Name}) after {primary.GetType().Name}.");
                 try
                 {
                     StreamingPayloadBridge.InitializeEntrance();
@@ -431,6 +442,8 @@ namespace CrucibleRestoration
                     typeof(void),
                     prefix: nameof(PrefixAddStageModifier));
 
+                InstallFloorHudGuard(harmony);
+                InstallRoomTelemetryGuard(harmony);
                 PatchRequired(
                     harmony,
                     typeof(RogueliteCrucibleHUD),
@@ -564,6 +577,7 @@ namespace CrucibleRestoration
             catch
             {
                 _installed = false;
+                BossRushMusic.Uninstall();
                 ModifierCapPatch.Uninstall(_logBuffer);
                 DetachNativeHooks();
                 try { harmony.UnpatchSelf(); } catch { }
@@ -573,29 +587,42 @@ namespace CrucibleRestoration
 
         internal static void ResetForSessionExit()
         {
+            ResetForSessionReplacement(0, undoBrokenVowComplete: true);
+        }
+
+        internal static void ResetForSessionReplacement(long activeGameId, bool undoBrokenVowComplete = false)
+        {
             ResetModifierTrace();
-            ResetBrokenVowComplete();
+            if (undoBrokenVowComplete) ResetBrokenVowComplete();
+            else ResetBrokenVowCompleteIfNotOwnedBy(activeGameId);
             ResetBrokenVowStats();
             ResetBrokenVowShieldClaw();
             ResetBossRushHud();
+            ResetBossRushDrops();
+            BossRushMusic.Reset();
+            _boonHealTracker.Clear();
             EchoBagView.Clear();
             _recoveryBreaker?.Reset();
             _enemyBreaker?.Reset();
-            Volatile.Write(ref _instanceIndex, -1);
-            Volatile.Write(ref _instanceTypeIndex, -1);
-            Volatile.Write(ref _boonsIndex, -1);
-            ForgetPlaylist();
-            Volatile.Write(ref _actionComponentIndex, -1);
-            Volatile.Write(ref _teamComponentIndex, -1);
-            Volatile.Write(ref _interactableComponentIndex, -1);
-            Volatile.Write(ref _heroComponentIndex, -1);
-            Volatile.Write(ref _healthComponentIndex, -1);
-            Volatile.Write(ref _transformComponentIndex, -1);
-            Volatile.Write(ref _movementIndex, -1);
-            Volatile.Write(ref _controllerIndex, -1);
-            Volatile.Write(ref _levelComponentIndex, -1);
-            Volatile.Write(ref _classComponentIndex, -1);
             Volatile.Write(ref _roomWarnings, 0);
+            if (undoBrokenVowComplete)
+            {
+                // Keep process-constant Quantum component index caches intact during live session replacement.
+                Volatile.Write(ref _instanceIndex, -1);
+                Volatile.Write(ref _instanceTypeIndex, -1);
+                Volatile.Write(ref _boonsIndex, -1);
+                Volatile.Write(ref _actionComponentIndex, -1);
+                Volatile.Write(ref _teamComponentIndex, -1);
+                Volatile.Write(ref _interactableComponentIndex, -1);
+                Volatile.Write(ref _heroComponentIndex, -1);
+                Volatile.Write(ref _healthComponentIndex, -1);
+                Volatile.Write(ref _transformComponentIndex, -1);
+                Volatile.Write(ref _movementIndex, -1);
+                Volatile.Write(ref _controllerIndex, -1);
+                Volatile.Write(ref _levelComponentIndex, -1);
+                Volatile.Write(ref _classComponentIndex, -1);
+            }
+            ForgetPlaylist();
             _modifierRecoveryBreaker?.Reset();
             _poolBreaker?.Reset();
             _rescueBreaker?.Reset();
@@ -609,6 +636,9 @@ namespace CrucibleRestoration
             _directSacrificeBreaker?.Reset();
             _shufflerBreaker?.Reset();
             _stageModifierBreaker?.Reset();
+            _floorHudBreaker?.Reset();
+            _roomTelemetryBreaker?.Reset();
+            _reportedMissingRoomBuffers = false;
             _seneschalRoomBreaker?.Reset();
             _foodHealBreaker?.Reset();
             _traceHealBlockBreaker?.Reset();
@@ -619,7 +649,10 @@ namespace CrucibleRestoration
         internal static void UninstallOnQuit()
         {
             _installed = false;
-            ClearBrokenVowHudOwner();
+            ResetBossRushHud();
+            BossRushMusic.Uninstall();
+            _boonHealTracker.Clear();
+            StreamingPayloadBridge.RollbackFailureHandler = null;
             ResetBrokenVowComplete();
             ResetBrokenVowStats();
             ResetBrokenVowShieldClaw();
@@ -653,6 +686,8 @@ namespace CrucibleRestoration
             _directSacrificeBreaker = new HookCircuitBreaker("DirectAltarSacrifice", maxErrors, rateMs);
             _shufflerBreaker = new HookCircuitBreaker("FloorShufflerGuard", maxErrors, rateMs);
             _stageModifierBreaker = new HookCircuitBreaker("StageModifierSuppression", maxErrors, rateMs);
+            _floorHudBreaker = new HookCircuitBreaker("TrialFloorHud", maxErrors, rateMs);
+            _roomTelemetryBreaker = new HookCircuitBreaker("RoomTelemetry", maxErrors, rateMs);
             _seneschalRoomBreaker = new HookCircuitBreaker("SeneschalRoomSuppression", maxErrors, rateMs);
             _foodHealBreaker = new HookCircuitBreaker("FoodHealingRestore", maxErrors, rateMs);
             _traceHealBlockBreaker = new HookCircuitBreaker("TraceHealBlock", maxErrors, rateMs);
@@ -750,17 +785,76 @@ namespace CrucibleRestoration
         private static void DetachNativeHooks()
         {
             DetachModifierTrace();
-            try { _playlistHook?.Detach(); } catch { }
-            _playlistHook = null;
-            _playlistOriginal = null;
+            DetachNativeHook(ref _playlistHook, ref _playlistOriginal, ref _playlistDetaching, ref _playlistInFlight,
+                "AssetRefInfiniteDungeonPlaylist.Get");
             ForgetPlaylist();
-            try { _crucibleWantsActionHook?.Detach(); } catch { }
-            _crucibleWantsActionHook = null;
-            _crucibleWantsActionTrampoline = null;
 
-            try { _canUseFoodBagHook?.Detach(); } catch { }
-            _canUseFoodBagHook = null;
-            _canUseFoodBagTrampoline = null;
+            DetachNativeHook(ref _crucibleWantsActionHook, ref _crucibleWantsActionTrampoline,
+                ref _crucibleWantsActionDetaching, ref _crucibleWantsActionInFlight,
+                "CruciblePlayerControllerPlugin.WantsToPerformAction");
+            DetachNativeHook(ref _canUseFoodBagHook, ref _canUseFoodBagTrampoline,
+                ref _canUseFoodBagDetaching, ref _canUseFoodBagInFlight,
+                "EquipmentComponent.CanUseFoodBag");
+        }
+
+        private static bool TryEnterNativeHook(ref int detaching, ref int inFlight)
+        {
+            if (Volatile.Read(ref detaching) != 0) return false;
+            Interlocked.Increment(ref inFlight);
+            // Full barrier pairs with Interlocked.Exchange in DetachNativeHook.
+            if (Volatile.Read(ref detaching) != 0)
+            {
+                Interlocked.Decrement(ref inFlight);
+                return false;
+            }
+            return true;
+        }
+
+        private static void DetachNativeHook<T>(
+            ref NativeHook<T> hook,
+            ref T trampoline,
+            ref int detaching,
+            ref int inFlight,
+            string name) where T : Delegate
+        {
+            NativeHook<T> current = hook;
+            if (current == null)
+            {
+                trampoline = null;
+                return;
+            }
+
+            if (Interlocked.Exchange(ref detaching, 1) != 0)
+            {
+                _logBuffer?.EnqueueWarning($"[hooks] {name} NativeHook detach deferred (already detaching); pass-through retained.");
+                return;
+            }
+            if (Volatile.Read(ref inFlight) != 0)
+            {
+                Volatile.Write(ref detaching, 0);
+                _logBuffer?.EnqueueWarning($"[hooks] {name} NativeHook detach deferred (in-flight callers); pass-through retained.");
+                return;
+            }
+
+            try
+            {
+                current.Detach();
+                if (current.IsHooked)
+                {
+                    _logBuffer?.EnqueueWarning($"[hooks] {name} NativeHook remained active after detach; pass-through retained.");
+                    return;
+                }
+                hook = null;
+                trampoline = null;
+            }
+            catch (Exception ex)
+            {
+                _logBuffer?.EnqueueWarning($"[hooks] {name} NativeHook detach failed ({ex.GetType().Name}); pass-through retained.");
+            }
+            finally
+            {
+                Volatile.Write(ref detaching, 0);
+            }
         }
 
         internal static bool TryGetGameAssemblyRange(out ulong start, out ulong end)
@@ -825,7 +919,6 @@ namespace CrucibleRestoration
             RuntimeHelpers.RunClassConstructor(typeof(ActivitySystem).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(QuantumConditionQuestStepState).TypeHandle);
             RuntimeHelpers.RunClassConstructor(typeof(QuestAPI).TypeHandle);
-            RuntimeHelpers.RunClassConstructor(typeof(StreamingNodeState).TypeHandle);
             if (EchoTrialPolicy.ShouldInstallAllRoadsLeadConditionHook(_config))
             {
                 RuntimeHelpers.RunClassConstructor(typeof(QuantumConditionQuestState).TypeHandle);
@@ -893,18 +986,18 @@ namespace CrucibleRestoration
                 RuntimeHelpers.RunClassConstructor(typeof(InfiniteDungeonPerCharacterData).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(TeleportAPI).TypeHandle);
             }
+            if (_config.HookBossRushCoop || _config.AllowMultiplayer && _config.AllowCoopReentry && RecoveryEnabled)
+            {
+                RuntimeHelpers.RunClassConstructor(typeof(EntityInstanceData128Component).TypeHandle);
+                RuntimeHelpers.RunClassConstructor(typeof(EntityInstanceDataTypeComponent).TypeHandle);
+            }
             if (_config.AllowMultiplayer && _config.AllowCoopReentry)
             {
-                if (RecoveryEnabled)
+                if (_config.KeepEchoBoons)
                 {
-                    RuntimeHelpers.RunClassConstructor(typeof(EntityInstanceData128Component).TypeHandle);
-                    RuntimeHelpers.RunClassConstructor(typeof(EntityInstanceDataTypeComponent).TypeHandle);
-                    if (_config.KeepEchoBoons)
-                    {
-                        RuntimeHelpers.RunClassConstructor(typeof(BoonsComponent).TypeHandle);
-                        RuntimeHelpers.RunClassConstructor(typeof(BoonInstance).TypeHandle);
-                        RuntimeHelpers.RunClassConstructor(typeof(BoonsAPI).TypeHandle);
-                    }
+                    RuntimeHelpers.RunClassConstructor(typeof(BoonsComponent).TypeHandle);
+                    RuntimeHelpers.RunClassConstructor(typeof(BoonInstance).TypeHandle);
+                    RuntimeHelpers.RunClassConstructor(typeof(BoonsAPI).TypeHandle);
                 }
                 RuntimeHelpers.RunClassConstructor(typeof(CrucibleTeleportActionData).TypeHandle);
                 RuntimeHelpers.RunClassConstructor(typeof(CrucibleEntrancePoolInteractableDataAsset).TypeHandle);
@@ -1091,6 +1184,15 @@ namespace CrucibleRestoration
         // 1. Legacy pool entry (UseContentInstancing = false)
         // ------------------------------------------------------------------
 
+        // Shared side-effect-free admission check for both pool hint and interaction.
+        private static bool IsBossRushPoolAdmissionReady(Frame frame, EchoTrialConfig config, out bool isBossRushTrial)
+        {
+            isBossRushTrial = BossRushPolicy.Enabled(config) &&
+                              InfiniteDungeonAPI.GetSelectedPlaylistKey(frame).Id.Value ==
+                              QuestGateEvaluator.Step012Unlock2ndTrial;
+            return !isBossRushTrial || (IsBossRush(frame) && RushGenerated(frame));
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixShowPoolHint(CrucibleEntrancePoolInteractableDataAsset __instance,
             Frame __0, EntityRef __1, EntityRef __2, ref bool __result)
@@ -1101,6 +1203,7 @@ namespace CrucibleRestoration
             {
                 var policy = SessionSafetyGate.ResolveFrame(__0, _config);
                 if (!policy.IsCoop || !CoopTrialPolicy.Supported(policy.Config, InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value) ||
+                    !IsBossRushPoolAdmissionReady(__0, policy.Config, out _) ||
                     CheckPoolState(__0) != TrialCheck.Proceed) return true;
                 var context = __0.TryCast<IAssetResolutionContext>();
                 if (context == null) return true;
@@ -1135,8 +1238,7 @@ namespace CrucibleRestoration
             try
             {
                 if (__instance == null || __instance.Guid.Value != EchoTrialPolicy.CrucibleEntrancePoolGuid ||
-                    !Resolve(__0).IsCoop || SelectedTrial(__0) == 0) return;
-                var check = CheckPoolState(__0);
+                    !Resolve(__0).IsCoop || CheckPoolState(__0) is not TrialCheck check) return;
                 __result = check == TrialCheck.Proceed;
                 if (__0.IsVerified && _sessionTracker.TryReportPoolState(check))
                     _logBuffer?.EnqueueInfo($"[coop-ready] frame={__0.Number} players={__0.ActivePlayerCount}/{__0.PlayerConnectedCount} decision={check}");
@@ -1151,10 +1253,10 @@ namespace CrucibleRestoration
         private static long SelectedTrial(Frame frame) =>
             CoopTrialPolicy.Expected(_config, InfiniteDungeonAPI.GetSelectedPlaylistKey(frame).Id.Value);
 
-        private static TrialCheck CheckPoolState(Frame frame) =>
-            CoopTrialPolicy.CheckEntry(frame.ActivePlayerCount, frame.PlayerConnectedCount,
+        private static TrialCheck? CheckPoolState(Frame frame) =>
+            CoopTrialPolicy.CheckPoolAdmission(_config, frame.ActivePlayerCount, frame.PlayerConnectedCount,
                 (TrialPhase)InfiniteDungeonAPI.GetDungeonState(frame), InfiniteDungeonAPI.GetSourcePlaylist(frame).Id.Value,
-                SelectedTrial(frame));
+                InfiniteDungeonAPI.GetSelectedPlaylistKey(frame).Id.Value);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixPoolInteract(CrucibleEntrancePoolInteractableData __instance,
@@ -1166,10 +1268,9 @@ namespace CrucibleRestoration
             {
                 var policy = Resolve(__0);
                 if (!policy.Allowed || __instance.Guid.Value != EchoTrialPolicy.CrucibleEntrancePoolGuid) return true;
-                bool second = BossRushPolicy.Enabled(policy.Config) && InfiniteDungeonAPI.GetSelectedPlaylistKey(__0).Id.Value ==
-                    QuestGateEvaluator.Step012Unlock2ndTrial;
+                bool rushReady = IsBossRushPoolAdmissionReady(__0, policy.Config, out bool second);
                 if (!policy.CanApplyCore(_poolBreaker.CanExecute) && !second) return true;
-                if (second && (!IsBossRush(__0) || !RushGenerated(__0)))
+                if (!rushReady)
                 {
                     __result = null;
                     if (__0.IsVerified) _logBuffer?.EnqueueWarning("[boss-rush] Refused pool transfer: incomplete generated route.");
@@ -1178,8 +1279,7 @@ namespace CrucibleRestoration
 
                 if (policy.IsCoop)
                 {
-                    if (SelectedTrial(__0) == 0) return true;
-                    var check = CheckPoolState(__0);
+                    if (CheckPoolState(__0) is not TrialCheck check) return true;
                     if (__0.IsVerified)
                         _logBuffer?.EnqueueInfo($"[coop-pool] frame={__0.Number} hero={__1.Index} decision={check}");
                     if (check != TrialCheck.Proceed || HandlePoolReturn(__0, __1, policy) ||
@@ -1233,9 +1333,8 @@ namespace CrucibleRestoration
             try
             {
                 var policy = Resolve(__0);
-                if (!policy.IsCoop || SelectedTrial(__0) == 0) return true;
                 // The roster or dungeon may have changed since the interaction animation started.
-                var check = CheckPoolState(__0);
+                if (!policy.IsCoop || CheckPoolState(__0) is not TrialCheck check) return true;
                 int index = -1;
                 long floor = 0, chunk = 0, spawn = 0;
                 if (check == TrialCheck.Proceed)
@@ -1283,7 +1382,7 @@ namespace CrucibleRestoration
             return false;
         }
 
-        // Starting the room can unload the pool while a peer is still diving.
+        // Starting the room can unload the pool before even a solo dive has finished.
         // Native Update uses this ref only for facing before the timed transfer.
         // Its None branch still advances the animation and fires the usual trigger.
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1295,8 +1394,9 @@ namespace CrucibleRestoration
                 long action = __instance.Guid.Value;
                 if (action != CoopTrialPolicy.EnterRunAction || !__0.Exists(__1)) return;
                 var policy = SessionSafetyGate.ResolveFrame(__0, _config);
-                if (!policy.IsCoop) return;
+                if (!policy.CanApplyCore(_poolBreaker.CanExecute)) return;
                 long source = InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value;
+                if (!CoopTrialPolicy.Supported(policy.Config, source)) return;
                 var data = __instance.GetOwnInstanceData<InteractionInstanceData>(__0, __1);
                 if (data == null) return;
                 var target = data->InteractableEntityRef;
@@ -1306,7 +1406,7 @@ namespace CrucibleRestoration
                 // target, and the verified replay tests the full entity version again.
                 data->InteractableEntityRef = EntityRef.None;
                 if (__0.IsVerified)
-                    _logBuffer?.EnqueueInfo($"[coop-dive] frame={__0.Number} hero={__1.Index} clearedStaleTarget={target.Index}");
+                    _logBuffer?.EnqueueInfo($"[{(policy.IsCoop ? "coop-dive" : "solo-dive")}] frame={__0.Number} hero={__1.Index} clearedStaleTarget={target.Index}");
             }
             catch (Exception ex) { RecordHookFailure(_poolBreaker, ex); }
         }
@@ -1353,19 +1453,23 @@ namespace CrucibleRestoration
         private static bool PrefixTrialUpdateStreaming(Frame __0, bool __1)
         {
             if (!_installed || __0 == null || !__1) return true;
+            bool deferPredicted = false;
             try
             {
                 bool verified = __0.IsVerified;
                 if (verified) return true;
                 var policy = Resolve(__0);
                 if (!policy.IsCoop) return true;
+                // The source read itself can fail during a reset. Defer that
+                // forced shared write until verification, as for room transfers.
+                deferPredicted = true;
                 long source = InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value;
                 if (!CoopTrialPolicy.SkipPredictedStreaming(policy, verified, __1, source)) return true;
             }
             catch (Exception)
             {
                 _logBuffer?.Recorder?.Fault("stream");
-                return true;
+                return !deferPredicted;
             }
             _logBuffer?.Recorder?.CountSkippedStreaming();
             return false;
@@ -1375,12 +1479,13 @@ namespace CrucibleRestoration
         private static void PostfixTrialUpdateStreaming(Frame __0, bool __1)
         {
             if (_installed && __0 != null && __1) BossRushAudio.OnTransition(__0);
-            if (_installed && __0 != null && BossRushPolicy.Enabled(_config) && __0.IsVerified)
-                MaintainBossRushRoom(__0);
-            if (!_installed || __0 == null || !__1) return;
+            if (!_installed || __0 == null) return;
             try
             {
-                if (!__0.IsVerified || !Resolve(__0).IsCoop) return;
+                bool verified = __0.IsVerified;
+                if (BossRushPolicy.Enabled(_config) && verified)
+                    MaintainBossRushRoom(__0);
+                if (!__1 || !verified || !Resolve(__0).IsCoop) return;
                 long source = InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value;
                 if (CoopTrialPolicy.Supported(_config, source) && source == SelectedTrial(__0))
                     _logBuffer?.EnqueueInfo($"[coop-stream] frame={__0.Number} source={source}");
@@ -1712,7 +1817,7 @@ namespace CrucibleRestoration
             try
             {
                 bool verified = frame.IsVerified;
-                if (_sessionTracker?.TryReportAltarCheck(statue.Index, verified, pending, encounter, hero.Index) != true) return;
+                if (_sessionTracker?.TryReportAltarCheck(unchecked((long)statue.Raw), verified, pending, encounter, unchecked((long)hero.Raw), allowed, step) != true) return;
                 string detail = pending.HasValue
                     ? $"native=True step={step} pending={pending} encounter={encounter}"
                     : "native=False";
@@ -1863,9 +1968,12 @@ namespace CrucibleRestoration
             Frame __0, EntityRef __1, EntityRef __2, ref ActionData __result)
         {
             if (!_installed || __instance == null || __0 == null) return true;
+            bool mutatedOrAttempted = false;
+            bool isCoop = false;
             try
             {
                 var policy = Resolve(__0);
+                isCoop = policy.IsCoop;
                 if (!policy.CanApplyCore(_directSacrificeBreaker.CanExecute)) return true;
                 var cfg = policy.Config;
                 if (cfg == null || !cfg.DirectAltarBloodSacrifice) return true;
@@ -1967,6 +2075,7 @@ namespace CrucibleRestoration
 
                 var statueSlot = (EntityRef*)(callerData + DirectSacrificePolicy.ExpectedInteractingStatueOffset);
                 EntityRef previousStatue = *statueSlot;
+                mutatedOrAttempted = true;
                 *statueSlot = __2;
 
                 var plan = DirectSacrificePolicy.CreateOfferingInitPlan(__2.Raw);
@@ -2023,7 +2132,7 @@ namespace CrucibleRestoration
                 RecordHookFailure(_directSacrificeBreaker, ex);
                 if (__0.IsVerified)
                     _logBuffer?.EnqueueWarning($"[direct-offer] frame={__0.Number} hero={__1.Index} entity={__2.Index} outcome=error err={ex.GetType().Name}");
-                if (_config.AllowMultiplayer)
+                if (mutatedOrAttempted || isCoop)
                 {
                     __result = null;
                     return false;
@@ -2359,127 +2468,153 @@ namespace CrucibleRestoration
             _canUseFoodBagHook.IsHooked &&
             _canUseFoodBagTrampoline != null;
 
-        private static bool CanBlockTraceHeal(EchoTrialConfig cfg, bool isCoop) =>
-            EchoTrialPolicy.ShouldBlockTraceHeal(
-                cfg,
-                cfg != null,
+        private static bool AllFoodBreakersReady =>
+            _foodBagNativeBreaker?.CanExecute == true &&
+            _traceHealBlockBreaker?.CanExecute == true &&
+            _cruciblePluginNativeBreaker?.CanExecute == true &&
+            _foodHealBreaker?.CanExecute == true;
+
+        private static bool CanUseFoodReplacement(bool isCoop) =>
+            EchoTrialPolicy.CanUseFoodReplacement(
                 FoodBagHookInstalled,
                 _foodBagNativeBreaker?.CanExecute == true,
                 _traceHealBlockBreaker?.CanExecute == true,
+                _cruciblePluginNativeBreaker?.CanExecute == true,
+                _foodHealBreaker?.CanExecute == true,
                 isCoop);
+
+        private static bool CanBlockTraceHeal(EchoTrialConfig cfg, bool isCoop) =>
+            EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null) &&
+            CanUseFoodReplacement(isCoop);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static byte DetourCrucibleWantsToPerformAction(IntPtr self, IntPtr framePtr, IntPtr paramsPtr, IntPtr method)
         {
-            var trampoline = _crucibleWantsActionTrampoline;
-            if (!_installed ||
-                !FoodBagHookInstalled ||
-                _cruciblePluginNativeBreaker == null ||
-                _foodBagNativeBreaker == null ||
-                framePtr == IntPtr.Zero ||
-                paramsPtr == IntPtr.Zero)
-            {
-                return trampoline != null ? trampoline(self, framePtr, paramsPtr, method) : (byte)0;
-            }
-
+            if (!TryEnterNativeHook(ref _crucibleWantsActionDetaching, ref _crucibleWantsActionInFlight))
+                return 0;
             try
             {
-                int inputOff = _updateParamsInputOffset;
-                Input* input = inputOff < 0 ? null : *(Input**)IntPtr.Add(paramsPtr, inputOff);
-                if (input != null && input->UseFoodBagItem.WasPressed)
+                var trampoline = Volatile.Read(ref _crucibleWantsActionTrampoline);
+                if (!_installed ||
+                    !FoodBagHookInstalled ||
+                    _cruciblePluginNativeBreaker == null ||
+                    _foodBagNativeBreaker == null ||
+                    framePtr == IntPtr.Zero ||
+                    paramsPtr == IntPtr.Zero)
                 {
-                    bool localReady = _cruciblePluginNativeBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
-                    var cfg = SessionSafetyGate.ResolveTrialFrame(new Frame(framePtr), _config, localReady, out bool isCoop);
-                    bool foodUnlockReady = FoodBagHookInstalled && (isCoop || _foodBagNativeBreaker.CanExecute);
-                    if (EchoTrialPolicy.ShouldSuppressCruciblePluginAction(input->Interact.WasPressed, cfg, cfg != null, foodUnlockReady))
+                    return trampoline != null ? trampoline(self, framePtr, paramsPtr, method) : (byte)0;
+                }
+
+                try
+                {
+                    int inputOff = _updateParamsInputOffset;
+                    Input* input = inputOff < 0 ? null : *(Input**)IntPtr.Add(paramsPtr, inputOff);
+                    if (input != null && input->UseFoodBagItem.WasPressed)
                     {
-                        return 0;
+                        var cfg = SessionSafetyGate.ResolveTrialFrame(new Frame(framePtr), _config, AllFoodBreakersReady, out bool isCoop);
+                        if (EchoTrialPolicy.ShouldSuppressCruciblePluginAction(input->Interact.WasPressed, cfg, cfg != null, CanUseFoodReplacement(isCoop)))
+                        {
+                            return 0;
+                        }
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                RecordHookFailure(_cruciblePluginNativeBreaker, ex);
-            }
+                catch (Exception ex)
+                {
+                    RecordHookFailure(_cruciblePluginNativeBreaker, ex);
+                }
 
-            return trampoline != null ? trampoline(self, framePtr, paramsPtr, method) : (byte)0;
+                return trampoline != null ? trampoline(self, framePtr, paramsPtr, method) : (byte)0;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _crucibleWantsActionInFlight);
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static byte DetourCanUseFoodBag(EquipmentComponent* self, IntPtr framePtr, IntPtr method)
         {
-            using var gameplay = FoodHudScope.ReadGameplay();
-            var trampoline = _canUseFoodBagTrampoline;
-            byte orig = trampoline != null ? trampoline(self, framePtr, method) : (byte)0;
-            if (orig != 0) return 1;
-
-            if (!_installed ||
-                !FoodBagHookInstalled ||
-                _foodBagNativeBreaker == null ||
-                self == null ||
-                framePtr == IntPtr.Zero)
-            {
+            if (!TryEnterNativeHook(ref _canUseFoodBagDetaching, ref _canUseFoodBagInFlight))
                 return 0;
-            }
-
             try
             {
-                var frame = new Frame(framePtr);
-                var cfg = SessionSafetyGate.ResolveTrialFrame(frame, _config, _foodBagNativeBreaker.CanExecute);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return 0;
+                using var gameplay = FoodHudScope.ReadGameplay();
+                var trampoline = Volatile.Read(ref _canUseFoodBagTrampoline);
+                byte orig = trampoline != null ? trampoline(self, framePtr, method) : (byte)0;
+                if (orig != 0) return 1;
 
-                EntityRef owner = self->Owner;
-                RuntimeCharacterReference charRef = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(frame, owner);
-                if (!charRef.IsValid || !InfiniteDungeonAPI.IsPlayerInActiveRun(frame, charRef))
+                if (!_installed ||
+                    !FoodBagHookInstalled ||
+                    _foodBagNativeBreaker == null ||
+                    self == null ||
+                    framePtr == IntPtr.Zero)
                 {
                     return 0;
                 }
 
-                ulong* componentBlocks = stackalloc ulong[8];
-                if (!TryGetComponentSetBlocks(frame, owner, componentBlocks))
+                try
                 {
-                    return 0;
-                }
+                    var frame = new Frame(framePtr);
+                    var cfg = SessionSafetyGate.ResolveTrialFrame(frame, _config, AllFoodBreakersReady, out bool isCoop);
+                    if (!CanUseFoodReplacement(isCoop) || !EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return 0;
 
-                int actionIndex = ResolveComponentIndex<ActionComponent>(ref _actionComponentIndex);
-                if (!IsComponentBitSet(componentBlocks, actionIndex))
-                {
-                    return 0;
-                }
-
-                ActionComponent* ac = (ActionComponent*)frame.GetPointer(owner, actionIndex, EcsAccess.Read);
-                if (ac == null || !(*ac).IsExecutingGroundOrBalanceMovement(frame))
-                {
-                    return 0;
-                }
-
-                int teamIndex = ResolveComponentIndex<TeamComponent>(ref _teamComponentIndex);
-                if (IsComponentBitSet(componentBlocks, teamIndex))
-                {
-                    TeamComponent* tc = (TeamComponent*)frame.GetPointer(owner, teamIndex, EcsAccess.Read);
-                    if (tc != null)
+                    EntityRef owner = self->Owner;
+                    RuntimeCharacterReference charRef = RuntimeCharacterDataAPI.GetCharacterRefOrDefault(frame, owner);
+                    if (!charRef.IsValid || !InfiniteDungeonAPI.IsPlayerInActiveRun(frame, charRef))
                     {
-                        long teamGuid = tc->Data.Id.Value;
-                        var pvpTeams = frame.SimulationConfig?.Game?.PvpTeamsData;
-                        if (teamGuid != 0 && pvpTeams != null)
+                        return 0;
+                    }
+
+                    ulong* componentBlocks = stackalloc ulong[8];
+                    if (!TryGetComponentSetBlocks(frame, owner, componentBlocks))
+                    {
+                        return 0;
+                    }
+
+                    int actionIndex = ResolveComponentIndex<ActionComponent>(ref _actionComponentIndex);
+                    if (!IsComponentBitSet(componentBlocks, actionIndex))
+                    {
+                        return 0;
+                    }
+
+                    ActionComponent* ac = (ActionComponent*)frame.GetPointer(owner, actionIndex, EcsAccess.Read);
+                    if (ac == null || !(*ac).IsExecutingGroundOrBalanceMovement(frame))
+                    {
+                        return 0;
+                    }
+
+                    int teamIndex = ResolveComponentIndex<TeamComponent>(ref _teamComponentIndex);
+                    if (IsComponentBitSet(componentBlocks, teamIndex))
+                    {
+                        TeamComponent* tc = (TeamComponent*)frame.GetPointer(owner, teamIndex, EcsAccess.Read);
+                        if (tc != null)
                         {
-                            for (int i = 0; i < pvpTeams.Length; i++)
+                            long teamGuid = tc->Data.Id.Value;
+                            var pvpTeams = frame.SimulationConfig?.Game?.PvpTeamsData;
+                            if (teamGuid != 0 && pvpTeams != null)
                             {
-                                if (pvpTeams[i].Id.Value == teamGuid)
+                                for (int i = 0; i < pvpTeams.Length; i++)
                                 {
-                                    return 0;
+                                    if (pvpTeams[i].Id.Value == teamGuid)
+                                    {
+                                        return 0;
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                return 1;
+                    return 1;
+                }
+                catch (Exception ex)
+                {
+                    RecordHookFailure(_foodBagNativeBreaker, ex);
+                    return 0;
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                RecordHookFailure(_foodBagNativeBreaker, ex);
-                return 0;
+                Interlocked.Decrement(ref _canUseFoodBagInFlight);
             }
         }
 
@@ -2542,12 +2677,12 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixShouldDisableHealingItemsUsage(Frame __0, ref bool __result)
         {
-            if (!_installed || _foodHealBreaker == null) return true;
+            if (!_installed || !FoodBagHookInstalled || _foodHealBreaker == null) return true;
             try
             {
                 if (__0 == null) return true;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, _foodHealBreaker.CanExecute);
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
+                if (!CanUseFoodReplacement(isCoop) || !EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
 
                 __result = false;
                 return false;
@@ -2563,13 +2698,12 @@ namespace CrucibleRestoration
         private static bool PrefixPlayerHudFoodSlot(Frame __0, out FoodHudScope __state)
         {
             __state = default;
-            if (!_installed || _foodHealBreaker == null || !_foodHealBreaker.CanExecute) return true;
+            if (!_installed || !FoodBagHookInstalled || _foodHealBreaker == null || !_foodHealBreaker.CanExecute) return true;
             try
             {
                 if (__0 == null) return true;
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, true);
-                bool allowed = cfg != null;
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, allowed)) return true;
+                EchoTrialConfig cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
+                if (!CanUseFoodReplacement(isCoop) || !EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
 
                 __state = FoodHudScope.ShowFood();
                 return true;
@@ -2584,13 +2718,12 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PrefixEquipmentHudInCrucibleRun(Frame __0, ref bool __result)
         {
-            if (!_installed || _foodHealBreaker == null || !_foodHealBreaker.CanExecute) return true;
+            if (!_installed || !FoodBagHookInstalled || _foodHealBreaker == null || !_foodHealBreaker.CanExecute) return true;
             try
             {
                 if (__0 == null) return true;
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, true);
-                bool allowed = cfg != null;
-                if (!EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, allowed)) return true;
+                EchoTrialConfig cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
+                if (!CanUseFoodReplacement(isCoop) || !EchoTrialPolicy.ShouldRestoreFoodHealing(cfg, cfg != null)) return true;
 
                 __result = false;
                 return false;
@@ -2606,13 +2739,12 @@ namespace CrucibleRestoration
         private static bool PrefixHudSignalsWheelAllowed(Frame __0, int __2, out FoodHudScope __state)
         {
             __state = default;
-            if (!_installed || _foodHealBreaker == null || !_foodHealBreaker.CanExecute) return true;
+            if (!_installed || !FoodBagHookInstalled || _foodHealBreaker == null || !_foodHealBreaker.CanExecute) return true;
             try
             {
                 if (__0 == null) return true;
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, true);
-                bool allowed = cfg != null;
-                if (!EchoTrialPolicy.ShouldOverrideFoodWheel(__2, cfg, allowed)) return true;
+                EchoTrialConfig cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
+                if (!CanUseFoodReplacement(isCoop) || !EchoTrialPolicy.ShouldOverrideFoodWheel(__2, cfg, cfg != null)) return true;
 
                 __state = FoodHudScope.ShowFood();
                 return true;
@@ -2659,8 +2791,7 @@ namespace CrucibleRestoration
             try
             {
                 if (__0 == null) return true;
-                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, localReady, out bool isCoop);
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
                 if (!CanBlockTraceHeal(cfg, isCoop)) return true;
 
                 __result = false;
@@ -2682,8 +2813,7 @@ namespace CrucibleRestoration
             try
             {
                 if (__0 == null) return true;
-                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, localReady, out bool isCoop);
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
                 if (!CanBlockTraceHeal(cfg, isCoop)) return true;
 
                 LogDiagnosticRateLimited(cfg, "[heal] Blocked InfiniteDungeonAPI.TryHealHeroWithTraces.");
@@ -2704,8 +2834,7 @@ namespace CrucibleRestoration
             try
             {
                 if (__0 == null) return true;
-                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
-                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, localReady, out bool isCoop);
+                var cfg = SessionSafetyGate.ResolveTrialFrame(__0, _config, AllFoodBreakersReady, out bool isCoop);
                 if (!CanBlockTraceHeal(cfg, isCoop)) return true;
 
                 LogDiagnosticRateLimited(cfg, "[heal] Blocked ExecuteRequestCrucibleHealPlayerCommand.");
@@ -2725,8 +2854,7 @@ namespace CrucibleRestoration
                 return true;
             try
             {
-                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config, localReady, out bool isCoop);
+                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config, AllFoodBreakersReady, out bool isCoop);
                 if (!CanBlockTraceHeal(cfg, isCoop))
                 {
                     return true;
@@ -2745,26 +2873,50 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixCrucibleBoonScreenShow(CrucibleBoonScreen __instance)
         {
-            if (!_installed || !FoodBagHookInstalled || _traceHealBlockBreaker == null || _foodBagNativeBreaker == null || !_traceHealBlockBreaker.CanExecute)
-                return;
+            if (!_installed || __instance == null) return;
             try
             {
-                if (__instance == null) return;
-                bool localReady = _traceHealBlockBreaker.CanExecute && _foodBagNativeBreaker.CanExecute;
-                EchoTrialConfig cfg = SessionSafetyGate.ResolveView(_config, localReady, out bool isCoop);
-                if (!CanBlockTraceHeal(cfg, isCoop))
+                bool shouldHide = false;
+                EchoTrialConfig cfg = null;
+                if (FoodBagHookInstalled)
                 {
+                    cfg = SessionSafetyGate.ResolveView(_config, AllFoodBreakersReady, out bool isCoop);
+                    // In co-op, simulation hooks ignore local breaker trips for lockstep;
+                    // keep the Trace Heal UI hidden so it stays consistent with simulation.
+                    if (isCoop || (_traceHealBlockBreaker != null && _traceHealBlockBreaker.CanExecute))
+                        shouldHide = CanBlockTraceHeal(cfg, isCoop);
+                }
+
+                var btn = __instance.m_healButton?.gameObject;
+                var cost = __instance.m_healCost?.gameObject;
+                var scale = __instance.m_healCostScale;
+                IntPtr ptr = __instance.Pointer;
+
+                if (!shouldHide)
+                {
+                    if (_boonHealTracker.TryTakeRestore(ptr, out var orig))
+                    {
+                        if (orig.HasButton && btn != null) btn.SetActive(orig.ButtonActive);
+                        if (orig.HasCost && cost != null) cost.SetActive(orig.CostActive);
+                        if (orig.HasScale && scale != null) scale.SetActive(orig.ScaleActive);
+                        LogDiagnosticRateLimited(_config, "[heal] Restored CrucibleBoonScreen Trace Heal controls.");
+                    }
                     return;
                 }
 
-                __instance.m_healButton?.gameObject?.SetActive(false);
-                __instance.m_healCost?.gameObject?.SetActive(false);
-                __instance.m_healCostScale?.SetActive(false);
+                _boonHealTracker.Capture(
+                    ptr,
+                    btn != null, btn != null && btn.activeSelf,
+                    cost != null, cost != null && cost.activeSelf,
+                    scale != null, scale != null && scale.activeSelf);
+                btn?.SetActive(false);
+                cost?.SetActive(false);
+                scale?.SetActive(false);
                 LogDiagnosticRateLimited(cfg, "[heal] Hidden CrucibleBoonScreen Trace Heal button.");
             }
             catch (Exception ex)
             {
-                RecordHookFailure(_traceHealBlockBreaker, ex);
+                if (_traceHealBlockBreaker != null) RecordHookFailure(_traceHealBlockBreaker, ex);
             }
         }
 

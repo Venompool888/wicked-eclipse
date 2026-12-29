@@ -22,12 +22,14 @@ namespace CrucibleRestoration.Diagnostics
         private readonly byte[] _chunk = new byte[8192];
         private readonly byte[] _line = new byte[2048];
         private int _length, _number, _elapsed, _stackLeft;
-        private bool _initialized;
+        private bool _initialized, _lineOverflow;
         private bool _unverifiedWrite, _inDungeonStreaming;
         private readonly Dictionary<string, int> _recentErrors = new Dictionary<string, int>();
         internal bool Verified { get; private set; }
         internal bool Stopped { get; private set; }
         internal bool Truncated { get; private set; }
+        internal bool SawOversizedLine { get; private set; }
+        internal int DroppedLines { get; private set; }
 
         internal EngineSignals(DateTime boot, DateTime capture)
         {
@@ -88,14 +90,37 @@ namespace CrucibleRestoration.Diagnostics
                     if (b != 10)
                     {
                         if (_length < _line.Length) _line[_length++] = b;
+                        else _lineOverflow = true;
                         continue;
                     }
-                    if (_length < _line.Length && _length != 0)
+                    if (_lineOverflow || _length >= _line.Length)
+                    {
+                        SawOversizedLine = true;
+                        DroppedLines++;
+                    }
+                    else if (_length != 0)
                         Consume(Encoding.UTF8.GetString(_line, 0, _length).TrimEnd('\r'), emit);
                     _length = 0;
+                    _lineOverflow = false;
                     if (Stopped) return;
                 }
             }
+        }
+
+        // Flush a trailing unterminated line at EOF during offline crash recovery.
+        // Live tailing keeps calling Poll without calling Flush.
+        internal void Flush(Action<int, string> emit)
+        {
+            if (Stopped) return;
+            if (_lineOverflow || _length >= _line.Length)
+            {
+                SawOversizedLine = true;
+                DroppedLines++;
+            }
+            else if (_length != 0)
+                Consume(Encoding.UTF8.GetString(_line, 0, _length).TrimEnd('\r'), emit);
+            _length = 0;
+            _lineOverflow = false;
         }
 
         private void Consume(string text, Action<int, string> emit)

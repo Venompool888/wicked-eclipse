@@ -117,7 +117,8 @@ namespace CrucibleRestoration
                     subtitle.TextMessage,
                     timeline,
                     static s => s != null,
-                    IsMarketRuntimeMessage);
+                    IsMarketRuntimeMessage,
+                    runtimeMessage);
 
                 subtitle.TextMessage = runtimeMessage;
 
@@ -279,7 +280,8 @@ namespace CrucibleRestoration
                     orig,
                     null,
                     static s => s != null,
-                    IsAnyRuntimeDialogueMessage);
+                    IsAnyRuntimeDialogueMessage,
+                    runtimeMessage);
 
                 __instance.TextMessage = runtimeMessage;
 
@@ -298,11 +300,15 @@ namespace CrucibleRestoration
             if (_crucibleMessages.TryGetValue(spec.Id, out LocalizedMessage existing) && existing != null)
             {
                 EventReference origAudioExisting = orig.AudioEvent;
-                if (origAudioExisting != null)
+                EventReference currentAudio = existing.AudioEvent;
+                if (origAudioExisting == null)
                 {
-                    EventReference currentAudio = existing.AudioEvent;
-                    if (currentAudio == null || currentAudio.Pointer != origAudioExisting.Pointer)
-                        existing.AudioEvent = origAudioExisting;
+                    if (currentAudio != null)
+                        existing.AudioEvent = null;
+                }
+                else if (currentAudio == null || currentAudio.Pointer != origAudioExisting.Pointer)
+                {
+                    existing.AudioEvent = origAudioExisting;
                 }
                 return existing;
             }
@@ -374,7 +380,16 @@ namespace CrucibleRestoration
                     try
                     {
                         if (entry.Subtitle != null)
-                            entry.Subtitle.TextMessage = entry.OriginalMessage != null ? entry.OriginalMessage : null;
+                        {
+                            LocalizedMessage current = entry.Subtitle.TextMessage;
+                            if (SpokenMarketRestoreTracker<SubtitleAnimator, LocalizedMessage, MoonTimeline>.ShouldRestore(
+                                    entry,
+                                    current,
+                                    static (cur, installed) => cur.Pointer == installed.Pointer))
+                            {
+                                entry.Subtitle.TextMessage = entry.OriginalMessage != null ? entry.OriginalMessage : null;
+                            }
+                        }
                         if (entry.Timeline != null)
                             ClearTimelineWwiseEventCache(entry.Timeline);
                     }
@@ -565,9 +580,28 @@ namespace CrucibleRestoration
                     __0, new AssetRefGameQuestData { Id = (AssetGuid)Sacrament });
                 step010 = SpokenStep(__0, Step010TalkWithElsaAtMarket);
 
+                bool whisperPresentOrUncertain = IsWhisperElsaSpawnedOrUncertain(__0, out string whisperReason);
                 if (!ShouldBypassElsaSpawnProximity(
-                        npcGuid, __1.NpcData.Id.Value, storyAllowed, registered, sacramentComplete, step010))
+                        npcGuid, __1.NpcData.Id.Value, storyAllowed, registered, sacramentComplete, step010,
+                        whisperPresentOrUncertain))
+                {
+                    if (__0.IsVerified && whisperPresentOrUncertain)
+                    {
+                        try
+                        {
+                            if (_sessionTracker.TryReportElsaProximity(npcGuid, bypassed: false, (int)ElsaInteractionState.Interacting))
+                            {
+                                _logBuffer.EnqueueInfo(
+                                    $"[spoken-elsa] frame={__0.Number} npc={npcGuid} spawn-proximity=deferred reason={whisperReason} spawner={__2.Index} step010={step010}");
+                            }
+                        }
+                        catch
+                        {
+                            // Diagnostic logging must never affect simulation control flow or trip breakers.
+                        }
+                    }
                     return true;
+                }
             }
             catch (Exception ex)
             {
@@ -594,13 +628,44 @@ namespace CrucibleRestoration
             return false;
         }
 
+        private static bool IsWhisperElsaSpawnedOrUncertain(Frame frame, out string reason)
+        {
+            try
+            {
+                EntityRef whisper = frame.GetNpcEntity(new PureId(unchecked((int)ElsaAtWhisper)));
+                if (!whisper.IsValid || !frame.Exists(whisper))
+                {
+                    reason = string.Empty;
+                    return false;
+                }
+
+                ElsaInteractionState state = CheckElsaEntityInteraction(frame, whisper);
+                reason = state switch
+                {
+                    ElsaInteractionState.Interacting => "whisper-interacting",
+                    ElsaInteractionState.ReadFailed => "whisper-uncertain",
+                    _ => "whisper-spawned",
+                };
+                return true;
+            }
+            catch
+            {
+                reason = "whisper-read-failed";
+                return true;
+            }
+        }
+
         private static ElsaInteractionState CheckElsaInteraction(Frame frame, EntityRef spawner, out EntityRef npcEntity)
         {
             npcEntity = EntityRef.None;
             if (!spawner.IsValid) return ElsaInteractionState.ReadFailed;
             npcEntity = NpcSpawnerData.GetSpawnedEntityInstanceRef(frame, spawner);
             if (!npcEntity.IsValid || !frame.Exists(npcEntity)) return ElsaInteractionState.NotInteracting;
+            return CheckElsaEntityInteraction(frame, npcEntity);
+        }
 
+        private static ElsaInteractionState CheckElsaEntityInteraction(Frame frame, EntityRef npcEntity)
+        {
             int index = ResolveComponentIndex<InteractableComponent>(ref _interactableComponentIndex);
             if (index < 0 || !ComponentSizeMatches(Il2CppClassPointerStore<InteractableComponent>.NativeClassPtr, sizeof(InteractableComponent)))
                 return ElsaInteractionState.ReadFailed;
@@ -608,8 +673,9 @@ namespace CrucibleRestoration
             ulong* blocks = stackalloc ulong[8];
             if (!TryGetComponentSetBlocks(frame, npcEntity, blocks))
                 return ElsaInteractionState.ReadFailed;
+            // Missing InteractableComponent on a live Elsa entity is treated as uncertain (fail safe).
             if (!IsComponentBitSet(blocks, index))
-                return ElsaInteractionState.NotInteracting;
+                return ElsaInteractionState.ReadFailed;
 
             var interactable = (InteractableComponent*)frame.GetPointer(npcEntity, index, EcsAccess.Read);
             if (interactable == null) return ElsaInteractionState.ReadFailed;

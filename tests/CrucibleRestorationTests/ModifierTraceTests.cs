@@ -115,5 +115,50 @@ namespace CrucibleRestorationTests
             Assert.True(policy.Add(2, 1, 4096, true, 3, false).Dump);
             Assert.Equal((0, 1), policy.DrainCounts(1000));
         }
+
+        [Fact]
+        public void PlaylistPollBackoffRetriesWithBoundedDelayAndRecovers()
+        {
+            var backoff = new PlaylistPollBackoff();
+            long now = 0;
+
+            for (int i = 1; i <= 4; i++)
+            {
+                Assert.True(backoff.CanPoll(now));
+                backoff.RecordFailure(now, out int errors, out long delay, out bool entered);
+                Assert.Equal(i, errors);
+                Assert.Equal(PlaylistPollBackoff.BaseIntervalMs, delay);
+                Assert.False(entered);
+                Assert.False(backoff.Degraded);
+                now += delay;
+            }
+
+            // 5th error enters degraded mode with 1s backoff (never permanently disabled).
+            backoff.RecordFailure(now, out int fifth, out long d5, out bool e5);
+            Assert.Equal(5, fifth);
+            Assert.Equal(1000, d5);
+            Assert.True(e5);
+            Assert.True(backoff.Degraded);
+            Assert.False(backoff.CanPoll(now + 999));
+            Assert.True(backoff.CanPoll(now + 1000));
+
+            long[] expected = { 2000, 4000, 8000, 16000, 30000, 30000 };
+            foreach (long exp in expected)
+            {
+                now += d5;
+                backoff.RecordFailure(now, out _, out d5, out bool enteredAgain);
+                Assert.False(enteredAgain);
+                Assert.Equal(exp, d5);
+            }
+
+            now += d5;
+            Assert.True(backoff.CanPoll(now));
+            backoff.RecordSuccess(now, out int priorErrors, out bool recovered);
+            Assert.Equal(11, priorErrors);
+            Assert.True(recovered);
+            Assert.False(backoff.Degraded);
+            Assert.Equal(0, backoff.Errors);
+            Assert.True(backoff.CanPoll(now + PlaylistPollBackoff.BaseIntervalMs));
+        }
     }
 }

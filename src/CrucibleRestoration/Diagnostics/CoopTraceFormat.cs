@@ -92,8 +92,9 @@ namespace CrucibleRestoration.Diagnostics
             add("[coop-pool]", " " + Hero + Decision);
             add("[coop-entry]", " " + Hero + " index=-?" + N + " floor=" + Asset + " chunk=" + Asset + " spawn=" + Asset + Decision);
             add("[coop-trigger]", " " + Hero + " inRun=" + Bool + " phase=" + Phase + " source=" + Asset);
-            add("[coop-arrival]", " " + Hero + " action=(?:Start|Join|Retry|Wait) index=1 chunk=" + Asset +
-                " spawn=" + Asset + " accepted=" + Bool);
+            add("[coop-arrival]", " " + Hero + "(?: action=(?:Start|Join|Retry|Wait) index=1 chunk=" + Asset +
+                " spawn=" + Asset + " accepted=" + Bool +
+                "| rimReturn=" + Bool + " reason=[A-Za-z0-9-]{1,32}(?: (?:missingSpawn|notLobby)=" + Bool + ")?)");
             add("[coop-boons]", " " + Hero + " index=" + N + " initialized=" + Bool + " ready=" + Bool);
             add("[coop-reentry]", " " + Hero + " index=-?" + N +
                 " decision=(?:Return|NoSurvivor|Transition|MissingDestination|Unavailable)");
@@ -101,12 +102,17 @@ namespace CrucibleRestoration.Diagnostics
             add("[boss-rebind]", " frame=" + N + " index=[1-7] prior=" + N + " actual=" + N);
             add("[boss-level]", " " + Hero + " index=[1-7] level=" + N + " offering=[0-4](?: boss=[0-7])?");
             add("[boss-leap]", " " + Hero + " repaired=" + Bool);
+            add("[coop-rescue]", " frame=" + N + " (?:hero=" + N + " (?:allowDowned|keptInRun)=" + Bool + " floor=-?" + N +
+                "|floor=-?" + N + " safeGround=(?:True recorded=" + Bool + "|False))");
+            add("[coop-dive]", " frame=" + N + " hero=" + N + " clearedStaleTarget=" + N);
+            add("[boss-drop]", " frame=" + N + " entity=" + N + " originalRaw=" + Asset + " -> 0");
+            add("[boss-hud]", @" bars=[0-2]->[0-2] executionerSlot=-?[0-9]{1,2} shieldSlot=-?[0-9]{1,2}");
             add("[pulse]", " frame=-?" + N + " active=" + Players + " connected=" + Players);
             add("[gap]", " ms=" + N);
             add("[legacy-roster]", " active=" + Players + " connected=" + Players + " allowed=" + Bool);
             add("[hooks]", " installed=(?:True|False|Partial)");
-            add("[fault]", " site=(?:offer|generated|trigger|pool|atrium|quest|other|view|session|stream)");
-            add("[lost]", " count=" + N);
+            add("[fault]", " site=(?:offer|generated|trigger|pool|atrium|quest|other|view|session|stream|runtime|hooks)");
+            add("[lost]", " count=" + N + "(?: source=(?:queue|engine))?");
             add("[engine]", " status=(?:verified|unavailable|truncated)");
             add("[save-start]", " cycle=" + N + " provider=" + Bool + " chunks=" + N);
             add("[save-ok]", " cycle=" + N);
@@ -129,7 +135,9 @@ namespace CrucibleRestoration.Diagnostics
                 text.StartsWith("[boss-room] frame=", StringComparison.Ordinal) ||
                 text.StartsWith("[boss-rebind] frame=", StringComparison.Ordinal) ||
                 text.StartsWith("[boss-level] frame=", StringComparison.Ordinal) ||
-                text.StartsWith("[boss-leap] frame=", StringComparison.Ordinal);
+                text.StartsWith("[boss-leap] frame=", StringComparison.Ordinal) ||
+                text.StartsWith("[boss-drop] frame=", StringComparison.Ordinal) ||
+                text.StartsWith("[boss-hud] bars=", StringComparison.Ordinal);
         }
 
         internal static bool Valid(string value)

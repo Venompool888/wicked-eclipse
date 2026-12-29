@@ -42,32 +42,71 @@ namespace CrucibleRestoration
         private static extern IntPtr GetCurrentProcess();
 
         private static readonly object Gate = new();
+        private static readonly ModifierCapPolicy.PatchOwnershipState PatchState = new();
         private static IntPtr _patchedImmAddress;
-        private static int _ownedValue;
         private static int _activeCap;
 
         // Zero is unknown. Never substitute 81 for a failed layout check.
         internal static int ActiveCap => Volatile.Read(ref _activeCap);
         internal static string LimitLabel => ActiveCap > 0 ? ActiveCap.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unknown";
 
+        internal static bool TryLookupFunctionEntry(
+            ulong fnAddr,
+            ulong gaStart,
+            ulong gaEnd,
+            out ulong imageBase,
+            out ulong fnStart,
+            out ulong fnEnd,
+            out string error)
+        {
+            imageBase = 0;
+            fnStart = 0;
+            fnEnd = 0;
+            error = string.Empty;
+
+            if (fnAddr < gaStart || fnAddr >= gaEnd)
+            {
+                error = "entry-range";
+                return false;
+            }
+
+            IntPtr pdataEntry = RtlLookupFunctionEntry(fnAddr, out imageBase, IntPtr.Zero);
+            if (pdataEntry == IntPtr.Zero || imageBase != gaStart)
+            {
+                error = "pdata-entry";
+                return false;
+            }
+
+            RuntimeFunction rf = *(RuntimeFunction*)pdataEntry;
+            fnStart = imageBase + rf.BeginAddress;
+            fnEnd = imageBase + rf.EndAddress;
+            if (fnStart > fnAddr || fnAddr >= fnEnd || fnEnd > gaEnd)
+            {
+                error = "pdata-bounds";
+                return false;
+            }
+
+            return true;
+        }
+
         internal static int? Install(EchoTrialConfig config, DiagnosticLogBuffer logBuffer)
         {
             int targetCap = ModifierCapPolicy.NormalizeCap(config?.HeroModifierCap ?? ModifierCapPolicy.VanillaCap);
             lock (Gate)
             {
-                if (_patchedImmAddress != IntPtr.Zero)
+                if (_patchedImmAddress != IntPtr.Zero || PatchState.HasPendingObligation)
                     throw new InvalidOperationException("previous modifier limit restoration pending");
                 Volatile.Write(ref _activeCap, 0);
-                if (targetCap <= ModifierCapPolicy.VanillaCap)
-                {
-                    Volatile.Write(ref _activeCap, ModifierCapPolicy.VanillaCap);
-                    logBuffer?.EnqueueInfo($"[modcap] hero modifier cap kept at vanilla {ModifierCapPolicy.VanillaCap}");
-                    return ModifierCapPolicy.VanillaCap;
-                }
+
                 IntPtr immAddr;
-                string success;
+                int fnLen;
+                ulong fnRva;
+                string detail;
                 try
                 {
+                    if (!ModifierSnapshot.Supported())
+                        throw new InvalidOperationException("modifier-snapshot-layout");
+
                     if (!EchoTrialHooks.TryGetGameAssemblyRange(out ulong gaStart, out ulong gaEnd))
                         throw new InvalidOperationException("game-assembly-range");
 
@@ -78,36 +117,27 @@ namespace CrucibleRestoration
 
                     IntPtr fnPtr = Marshal.ReadIntPtr(methodInfoPtr);
                     ulong fnAddr = (ulong)fnPtr.ToInt64();
-                    if (fnAddr < gaStart || fnAddr >= gaEnd)
-                        throw new InvalidOperationException("entry-range");
-
-                    IntPtr pdataEntry = RtlLookupFunctionEntry(fnAddr, out ulong imageBase, IntPtr.Zero);
-                    if (pdataEntry == IntPtr.Zero || imageBase != gaStart)
-                        throw new InvalidOperationException("pdata-entry");
-
-                    RuntimeFunction rf = *(RuntimeFunction*)pdataEntry;
-                    ulong fnStart = imageBase + rf.BeginAddress;
-                    ulong fnEnd = imageBase + rf.EndAddress;
-                    if (fnStart > fnAddr || fnAddr >= fnEnd || fnEnd > gaEnd)
-                        throw new InvalidOperationException("pdata-bounds");
+                    if (!TryLookupFunctionEntry(fnAddr, gaStart, gaEnd, out _, out ulong fnStart, out ulong fnEnd, out string pdataError))
+                        throw new InvalidOperationException(pdataError);
 
                     ulong fnLenU = fnEnd - fnStart;
                     if (fnLenU < ModifierCapPolicy.MinFunctionLength || fnLenU > ModifierCapPolicy.MaxFunctionLength)
                         throw new InvalidOperationException($"pdata-size({fnLenU})");
 
-                    int fnLen = (int)fnLenU;
+                    fnLen = (int)fnLenU;
+                    fnRva = fnAddr - gaStart;
                     var buffer = new byte[fnLen];
                     new ReadOnlySpan<byte>((void*)fnStart, fnLen).CopyTo(buffer);
 
-                    if (!ModifierCapPolicy.TryFindPatchSite(buffer, targetCap, out int immOffset, out string detail))
+                    int scanCap = targetCap <= ModifierCapPolicy.VanillaCap
+                        ? ModifierCapPolicy.DefaultRaisedCap
+                        : targetCap;
+                    if (!ModifierCapPolicy.TryFindPatchSite(buffer, scanCap, out int immOffset, out detail))
                         throw new InvalidOperationException(detail);
 
                     immAddr = (IntPtr)(long)(fnStart + (ulong)immOffset);
                     if (Marshal.ReadInt32(immAddr) != ModifierCapPolicy.VanillaCap)
                         throw new InvalidOperationException("unexpected-imm");
-
-                    success = $"[modcap] raised hero modifier cap {ModifierCapPolicy.VanillaCap} -> {targetCap} " +
-                              $"rva=0x{fnAddr - gaStart:X} fnLen={fnLen} ({detail})";
                 }
                 catch (Exception ex)
                 {
@@ -115,25 +145,37 @@ namespace CrucibleRestoration
                     return null;
                 }
 
+                if (targetCap <= ModifierCapPolicy.VanillaCap)
+                {
+                    Volatile.Write(ref _activeCap, ModifierCapPolicy.VanillaCap);
+                    logBuffer?.EnqueueInfo(
+                        $"[modcap] hero modifier cap verified at vanilla {ModifierCapPolicy.VanillaCap} " +
+                        $"rva=0x{fnRva:X} fnLen={fnLen} ({detail})");
+                    return ModifierCapPolicy.VanillaCap;
+                }
+
                 // Do not treat an uncertain write as a preflight failure. Let
                 // the installation unwind if the original cannot be confirmed.
-                int active = ModifierCapPolicy.ApplyVerifiedCap(targetCap, () => Marshal.ReadInt32(immAddr), value =>
-                {
-                    // Retain ownership across an interrupted write so the outer
-                    // installation cleanup can retry a failed rollback.
-                    _patchedImmAddress = immAddr;
-                    _ownedValue = targetCap;
-                    return WriteProtectedInt32(immAddr, value);
-                });
+                _patchedImmAddress = immAddr;
+                int active = PatchState.ApplyVerifiedCap(
+                    targetCap,
+                    () => Marshal.ReadInt32(immAddr),
+                    (uint newProtect, out uint oldProtect) => VirtualProtect(immAddr, (UIntPtr)4, newProtect, out oldProtect),
+                    value => Marshal.WriteInt32(immAddr, value),
+                    () => FlushInstructionCache(GetCurrentProcess(), immAddr, (UIntPtr)4),
+                    PageExecuteReadWrite);
+
                 Volatile.Write(ref _activeCap, active);
                 if (active != targetCap)
                 {
-                    _patchedImmAddress = IntPtr.Zero;
-                    _ownedValue = 0;
+                    if (!PatchState.HasPendingObligation)
+                        _patchedImmAddress = IntPtr.Zero;
                     logBuffer?.EnqueueWarning($"[modcap] installation failed, verified original limit={active}");
                     return active;
                 }
-                logBuffer?.EnqueueInfo(success);
+                logBuffer?.EnqueueInfo(
+                    $"[modcap] raised hero modifier cap {ModifierCapPolicy.VanillaCap} -> {targetCap} " +
+                    $"rva=0x{fnRva:X} fnLen={fnLen} ({detail})");
                 return active;
             }
         }
@@ -142,15 +184,24 @@ namespace CrucibleRestoration
         {
             lock (Gate)
             {
-                if (_patchedImmAddress == IntPtr.Zero) return;
+                if (_patchedImmAddress == IntPtr.Zero && !PatchState.HasPendingObligation)
+                    return;
                 Volatile.Write(ref _activeCap, 0);
                 try
                 {
-                    if (!ModifierCapPolicy.TryRestoreCap(_ownedValue, () => Marshal.ReadInt32(_patchedImmAddress),
-                            value => WriteProtectedInt32(_patchedImmAddress, value)))
+                    IntPtr immAddr = _patchedImmAddress;
+                    if (immAddr == IntPtr.Zero)
+                        throw new InvalidOperationException("missing modifier limit address");
+
+                    if (!PatchState.TryRestore(
+                            () => Marshal.ReadInt32(immAddr),
+                            (uint newProtect, out uint oldProtect) => VirtualProtect(immAddr, (UIntPtr)4, newProtect, out oldProtect),
+                            value => Marshal.WriteInt32(immAddr, value),
+                            () => FlushInstructionCache(GetCurrentProcess(), immAddr, (UIntPtr)4),
+                            PageExecuteReadWrite))
                         throw new InvalidOperationException("modifier limit changed or restore failed");
+
                     _patchedImmAddress = IntPtr.Zero;
-                    _ownedValue = 0;
                     Volatile.Write(ref _activeCap, ModifierCapPolicy.VanillaCap);
                 }
                 catch (Exception error)
@@ -192,22 +243,6 @@ namespace CrucibleRestoration
 
             return target;
         }
-
-        private static bool WriteProtectedInt32(IntPtr address, int value)
-        {
-            if (!VirtualProtect(address, (UIntPtr)4, PageExecuteReadWrite, out uint oldProtect))
-                return false;
-            try
-            {
-                Marshal.WriteInt32(address, value);
-                return FlushInstructionCache(GetCurrentProcess(), address, (UIntPtr)4);
-            }
-            finally
-            {
-                if (!VirtualProtect(address, (UIntPtr)4, oldProtect, out _))
-                    throw new InvalidOperationException("modifier limit page protection was not restored");
-            }
-        }
     }
 
     internal static unsafe partial class EchoTrialHooks
@@ -245,7 +280,8 @@ namespace CrucibleRestoration
         private static bool VerifyClassTraitRecoveryLayout()
         {
             if (!ModifierSnapshot.Supported()) return false;
-            if (sizeof(AssetRefCharacterClassTraitData) != 8) return false;
+            int traitElementSize = sizeof(AssetRefCharacterClassTraitData);
+            if (traitElementSize != 8) return false;
 
             RuntimeHelpers.RunClassConstructor(typeof(ClassComponent).TypeHandle);
             IntPtr klass = Il2CppClassPointerStore<ClassComponent>.NativeClassPtr;
@@ -253,13 +289,24 @@ namespace CrucibleRestoration
 
             uint alignment = 0;
             int valueSize = IL2CPP.il2cpp_class_value_size(klass, ref alignment);
-            if (valueSize != ModifierCapPolicy.ClassComponentNativeSize) return false;
 
             IntPtr traitsField = IL2CPP.il2cpp_class_get_field_from_name(klass, "_Traits_");
             if (traitsField == IntPtr.Zero) return false;
+            int traitsOffset = checked((int)IL2CPP.il2cpp_field_get_offset(traitsField) - 2 * IntPtr.Size);
 
-            int unboxedOffset = checked((int)IL2CPP.il2cpp_field_get_offset(traitsField) - 2 * IntPtr.Size);
-            return unboxedOffset == ModifierCapPolicy.ClassComponentTraitsOffset;
+            IntPtr traitsType = IL2CPP.il2cpp_field_get_type(traitsField);
+            if (traitsType == IntPtr.Zero) return false;
+            IntPtr traitsKlass = IL2CPP.il2cpp_class_from_type(traitsType);
+            if (traitsKlass == IntPtr.Zero || !IL2CPP.il2cpp_class_is_valuetype(traitsKlass)) return false;
+            uint traitsAlignment = 0;
+            int traitsBufferSize = IL2CPP.il2cpp_class_value_size(traitsKlass, ref traitsAlignment);
+
+            IntPtr attributeField = IL2CPP.il2cpp_class_get_field_from_name(klass, "Attribute");
+            if (attributeField == IntPtr.Zero) return false;
+            int attributeOffset = checked((int)IL2CPP.il2cpp_field_get_offset(attributeField) - 2 * IntPtr.Size);
+
+            return ModifierCapPolicy.IsClassTraitLayoutValid(
+                valueSize, traitsOffset, traitsBufferSize, attributeOffset, traitElementSize);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

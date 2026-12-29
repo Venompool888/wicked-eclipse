@@ -42,8 +42,10 @@ namespace CrucibleRestoration
         {
             for (int i = 1; i < BossRushPolicy.LastRoom; i++)
             {
-                int id = BossRushPolicy.BossInstance(i);
-                if (id != 0 && frame.GetNpcEntity(new PureId(id)) == enemy) return i;
+                int primary = BossRushPolicy.BossInstance(i);
+                if (primary != 0 && frame.GetNpcEntity(new PureId(primary)) == enemy) return i;
+                int secondary = BossRushPolicy.SecondaryBossInstance(i);
+                if (secondary != 0 && frame.GetNpcEntity(new PureId(secondary)) == enemy) return i;
             }
             return 0; // A summon, a second phase, or a spawner still being initialized.
         }
@@ -60,10 +62,11 @@ namespace CrucibleRestoration
                 if (__0.IsVerified) return true;
                 var policy = Resolve(__0);
                 if (!policy.IsCoop) return true;
-                long source = InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value;
-                return source != BossRushPolicy.Playlist ||
-                    !CoopTrialPolicy.SkipPredictedRushTransfer(policy, __0.IsVerified,
-                        InfiniteDungeonAPI.GetSelectedPlaylistKey(__0).Id.Value, source);
+                return CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                    policy,
+                    verified: false,
+                    () => InfiniteDungeonAPI.GetSourcePlaylist(__0).Id.Value,
+                    ex => ReportRoomError("transfer", ex));
             }
             catch (Exception ex)
             {

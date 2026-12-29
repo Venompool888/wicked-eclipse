@@ -10,17 +10,18 @@ namespace CrucibleRestorationTests
         private static ShufflerLayoutSpec OpenBetaLikeLayout() => new ShufflerLayoutSpec(
             StateFloorShufflerOffset: 0x2C,
             ShufflerListPtrOffset: 0x0,
-            EntrySize: 32,
-            EntryKeyOffset: 0x0,
-            EntryListOffset: 0x4,
-            ListSize: 28,
-            ListFloorTypeOffset: 0x0,
-            ListReadIndexOffset: 0x4,
-            ListShuffledFloorsOffset: 0x8,
+            EntrySize: 16,
+            EntryKeyOffset: 12,
+            EntryListOffset: 0,
+            ListSize: 12,
+            ListFloorTypeOffset: 0,
+            ListReadIndexOffset: 4,
+            ListShuffledFloorsOffset: 8,
             GeneratedEntrySize: 32,
             QListCountOffset: 0,
             QListStrideOffset: 8,
-            QListItemsOffset: 12);
+            QListItemsOffset: 12,
+            QListCapacityOffset: 4);
 
         private static void WriteQListHeader(byte* ptr, int count, int capacity, int stride, int itemsOffset)
         {
@@ -31,7 +32,7 @@ namespace CrucibleRestorationTests
         }
 
         [Fact]
-        public void TryHeal_OrphansEmptyAndSpecificEntries_ResetsOutOfRange_CompactsOpenBetaLayout()
+        public void TryHeal_OrphansEmptyAndSpecificEntries_ResetsOutOfRange_CompactsOpenBetaUnboxedLayout()
         {
             var layout = OpenBetaLikeLayout();
             Assert.True(layout.IsValid(out _));
@@ -40,7 +41,7 @@ namespace CrucibleRestorationTests
             fixed (byte* heap = heapBytes)
             {
                 const int shufflesHeaderOff = 64;
-                const int entriesItemsOff = 128; // 4 entries * 32 bytes = 128..256
+                const int entriesItemsOff = 128; // 4 entries * 16 bytes = 128..192
                 WriteQListHeader(heap + shufflesHeaderOff, count: 4, capacity: 4, stride: layout.EntrySize, itemsOffset: entriesItemsOff);
 
                 // Floor list buffers for each entry:
@@ -79,15 +80,15 @@ namespace CrucibleRestorationTests
                 *(int*)(e3 + layout.EntryListOffset + layout.ListFloorTypeOffset) = 5;
                 *(int*)(e3 + layout.EntryListOffset + layout.ListReadIndexOffset) = 3;
                 *(int*)(e3 + layout.EntryListOffset + layout.ListShuffledFloorsOffset) = floor3Off;
-                // Sentinel in tail bytes of OpenBeta 28-byte ShuffledFloorTypeList to verify full 32B copy on compaction.
-                *(int*)(e3 + 28) = 0x12345678;
 
                 var healed = new List<FloorShufflerGuardPolicy.HealRecord>();
-                bool ok = FloorShufflerGuardPolicy.TryHeal(heap, shufflesHeaderOff, layout, new[] { 6 }, healed, out string err);
+                var released = new List<int>();
+                bool ok = FloorShufflerGuardPolicy.TryHeal(heap, shufflesHeaderOff, layout, new[] { 6 }, healed, out string err, released.Add);
 
                 Assert.True(ok, err);
                 Assert.Null(err);
                 Assert.Equal(3, healed.Count);
+                Assert.Equal(new[] { floor1Off, floor2Off }, released);
 
                 // Compacted count should be 2 (Entry 0 + Entry 3).
                 Assert.Equal(2, *(int*)(heap + shufflesHeaderOff + layout.QListCountOffset));
@@ -97,15 +98,94 @@ namespace CrucibleRestorationTests
                 Assert.Equal(2, *(int*)(s0 + layout.EntryKeyOffset));
                 Assert.Equal(3, *(int*)(s0 + layout.EntryListOffset + layout.ListReadIndexOffset));
 
-                // Slot 1 is compacted Checkpoint(5) with readIndex reset to 0 and tail sentinel preserved
+                // Slot 1 is compacted Checkpoint(5) with readIndex reset to 0 and floor pointer preserved
                 byte* s1 = heap + entriesItemsOff + 1 * layout.EntrySize;
                 Assert.Equal(5, *(int*)(s1 + layout.EntryKeyOffset));
                 Assert.Equal(0, *(int*)(s1 + layout.EntryListOffset + layout.ListReadIndexOffset));
-                Assert.Equal(0x12345678, *(int*)(s1 + 28));
+                Assert.Equal(floor3Off, *(int*)(s1 + layout.EntryListOffset + layout.ListShuffledFloorsOffset));
 
                 // Vacated slots 2 and 3 must be zeroed
                 byte* s2 = heap + entriesItemsOff + 2 * layout.EntrySize;
                 Assert.Equal(0, *(int*)(s2 + layout.EntryKeyOffset));
+            }
+        }
+
+        [Fact]
+        public void TryHeal_ResolvesSegmentedBuffersIndependentlyWithoutFlatHeapMath()
+        {
+            var layout = OpenBetaLikeLayout();
+            byte[] headerSeg = new byte[64];
+            byte[] itemsSeg = new byte[64];
+            byte[] floor0Seg = new byte[32];
+            byte[] floor1Seg = new byte[32];
+            const int headerHandle = 0x100004;
+            const int itemsHandle = 0x200008;
+            const int floor0Handle = 0x300010;
+            const int floor1Handle = 0x400014;
+
+            fixed (byte* h = headerSeg)
+            fixed (byte* it = itemsSeg)
+            fixed (byte* f0 = floor0Seg)
+            fixed (byte* f1 = floor1Seg)
+            {
+                WriteQListHeader(h, count: 2, capacity: 2, stride: layout.EntrySize, itemsOffset: itemsHandle);
+                WriteQListHeader(f0, count: 0, capacity: 2, stride: layout.GeneratedEntrySize, itemsOffset: 0);
+                WriteQListHeader(f1, count: 4, capacity: 4, stride: layout.GeneratedEntrySize, itemsOffset: 0x500004);
+
+                *(int*)(it + 0 + layout.EntryKeyOffset) = 4;
+                *(int*)(it + 0 + layout.ListFloorTypeOffset) = 4;
+                *(int*)(it + 0 + layout.ListReadIndexOffset) = 0;
+                *(int*)(it + 0 + layout.ListShuffledFloorsOffset) = floor0Handle;
+
+                *(int*)(it + layout.EntrySize + layout.EntryKeyOffset) = 5;
+                *(int*)(it + layout.EntrySize + layout.ListFloorTypeOffset) = 5;
+                *(int*)(it + layout.EntrySize + layout.ListReadIndexOffset) = 9;
+                *(int*)(it + layout.EntrySize + layout.ListShuffledFloorsOffset) = floor1Handle;
+
+                byte* headerPtr = h;
+                byte* itemsPtr = it;
+                byte* floor0Ptr = f0;
+                byte* floor1Ptr = f1;
+
+                FloorShufflerGuardPolicy.HeapPointerResolver resolveList = off => off switch
+                {
+                    headerHandle => headerPtr,
+                    floor0Handle => floor0Ptr,
+                    floor1Handle => floor1Ptr,
+                    _ => null,
+                };
+                FloorShufflerGuardPolicy.HeapPointerResolver resolveBuffer = off => off == itemsHandle ? itemsPtr : null;
+
+                var healed = new List<FloorShufflerGuardPolicy.HealRecord>();
+                bool ok = FloorShufflerGuardPolicy.TryHeal(resolveList, resolveBuffer, headerHandle, layout, null, healed, out string err);
+
+                Assert.True(ok, err);
+                Assert.Equal(2, healed.Count);
+                Assert.Equal(1, *(int*)h);
+                Assert.Equal(5, *(int*)(it + layout.EntryKeyOffset));
+                Assert.Equal(0, *(int*)(it + layout.ListReadIndexOffset));
+                Assert.Equal(0, *(int*)(it + layout.EntrySize + layout.EntryKeyOffset));
+            }
+        }
+
+        [Fact]
+        public void TryHeal_RejectsCountExceedingCapacityWithoutModifyingHeap()
+        {
+            var layout = OpenBetaLikeLayout();
+            byte[] heapBytes = new byte[512];
+            fixed (byte* heap = heapBytes)
+            {
+                const int shufflesHeaderOff = 64;
+                WriteQListHeader(heap + shufflesHeaderOff, count: 3, capacity: 2, stride: layout.EntrySize, itemsOffset: 128);
+                *(int*)(heap + 128 + layout.EntryKeyOffset) = 2;
+
+                var healed = new List<FloorShufflerGuardPolicy.HealRecord>();
+                bool ok = FloorShufflerGuardPolicy.TryHeal(heap, shufflesHeaderOff, layout, null, healed, out string err);
+
+                Assert.False(ok);
+                Assert.Contains("capacity", err);
+                Assert.Empty(healed);
+                Assert.Equal(3, *(int*)(heap + shufflesHeaderOff));
             }
         }
 
@@ -117,8 +197,8 @@ namespace CrucibleRestorationTests
             fixed (byte* heap = heapBytes)
             {
                 const int shufflesHeaderOff = 64;
-                WriteQListHeader(heap + shufflesHeaderOff, count: 1, capacity: 1, stride: 16 /* wrong! */, itemsOffset: 128);
-                *(int*)(heap + 128) = 2;
+                WriteQListHeader(heap + shufflesHeaderOff, count: 1, capacity: 1, stride: 32 /* wrong! */, itemsOffset: 128);
+                *(int*)(heap + 128 + layout.EntryKeyOffset) = 2;
 
                 var healed = new List<FloorShufflerGuardPolicy.HealRecord>();
                 bool ok = FloorShufflerGuardPolicy.TryHeal(heap, shufflesHeaderOff, layout, null, healed, out string err);
@@ -127,7 +207,7 @@ namespace CrucibleRestorationTests
                 Assert.Contains("stride", err);
                 Assert.Empty(healed);
                 Assert.Equal(1, *(int*)(heap + shufflesHeaderOff));
-                Assert.Equal(2, *(int*)(heap + 128));
+                Assert.Equal(2, *(int*)(heap + 128 + layout.EntryKeyOffset));
             }
         }
 

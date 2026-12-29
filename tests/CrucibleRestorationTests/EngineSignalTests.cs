@@ -124,5 +124,52 @@ namespace CrucibleRestorationTests
             reader.Poll(stream, (_, message) => rows.Add(message));
             Assert.Equal(new[] { "[disconnect] reason=Desync" }, rows);
         }
+
+        [Fact]
+        public void FlushEmitsTrailingUnterminatedCrashLineOnce()
+        {
+            using var stream = Data(Header + Stamp + "Crash!!!");
+            var reader = new EngineSignals(Boot, Boot.AddSeconds(6));
+            var rows = new List<string>();
+            reader.Poll(stream, (_, message) => rows.Add(message));
+            Assert.Empty(rows);
+            reader.Flush((_, message) => rows.Add(message));
+            reader.Flush((_, message) => rows.Add(message));
+            Assert.Equal(new[] { "[error] type=Crash" }, rows);
+        }
+
+        [Theory]
+        [InlineData(2047, false, 0)]
+        [InlineData(2048, true, 1)]
+        [InlineData(4096, true, 1)]
+        public void FlagOversizedLineWithoutSettingFatalTruncated(int lineLength, bool expectOversized, int expectDropped)
+        {
+            string line = Stamp + new string('a', lineLength - Stamp.Length);
+            using var stream = Data(Header + line + "\n" + Stamp + "Disconnected: [Desync]\n");
+            var reader = new EngineSignals(Boot, Boot.AddSeconds(6));
+            var rows = new List<string>();
+            reader.Poll(stream, (_, message) => rows.Add(message));
+            Assert.True(reader.Verified);
+            Assert.False(reader.Truncated);
+            Assert.Equal(expectOversized, reader.SawOversizedLine);
+            Assert.Equal(expectDropped, reader.DroppedLines);
+            Assert.Equal(new[] { "[disconnect] reason=Desync" }, rows);
+        }
+
+        [Fact]
+        public void FlushFlagsOverlongUnterminatedLineAsOversized()
+        {
+            using var stream = Data(Header + new string('x', 2048));
+            var reader = new EngineSignals(Boot, Boot.AddSeconds(6));
+            var rows = new List<string>();
+            reader.Poll(stream, (_, message) => rows.Add(message));
+            Assert.False(reader.SawOversizedLine);
+            Assert.False(reader.Truncated);
+            reader.Flush((_, message) => rows.Add(message));
+            Assert.True(reader.SawOversizedLine);
+            Assert.Equal(1, reader.DroppedLines);
+            Assert.False(reader.Truncated);
+            Assert.Empty(rows);
+        }
     }
 }

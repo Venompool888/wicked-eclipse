@@ -16,7 +16,8 @@ namespace CrucibleRestoration
         int GeneratedEntrySize,
         int QListCountOffset,
         int QListStrideOffset,
-        int QListItemsOffset)
+        int QListItemsOffset,
+        int QListCapacityOffset = 4)
     {
         public bool IsValid(out string reason)
         {
@@ -30,7 +31,11 @@ namespace CrucibleRestoration
             if (ListReadIndexOffset < 0 || ListReadIndexOffset + 4 > ListSize) { reason = "Invalid ListReadIndexOffset."; return false; }
             if (ListShuffledFloorsOffset < 0 || ListShuffledFloorsOffset + 4 > ListSize) { reason = "Invalid ListShuffledFloorsOffset."; return false; }
             if (GeneratedEntrySize < 4 || GeneratedEntrySize > 256) { reason = $"Unexpected GeneratedEntrySize {GeneratedEntrySize}."; return false; }
-            if (QListCountOffset < 0 || QListStrideOffset < 0 || QListItemsOffset < 0) { reason = "Negative QList offsets."; return false; }
+            if (QListCountOffset < 0 || QListCapacityOffset < 0 || QListStrideOffset < 0 || QListItemsOffset < 0)
+            {
+                reason = "Negative QList offsets.";
+                return false;
+            }
             reason = string.Empty;
             return true;
         }
@@ -114,13 +119,17 @@ namespace CrucibleRestoration
             return $"[floor-shuffler] HEALED type={record.Key} count={record.Count} readIndex={record.ReadIndex} action={action} reason={reason} entry={record.Index}";
         }
 
+        public unsafe delegate byte* HeapPointerResolver(int ptrOffset);
+
         public static unsafe bool TryHeal(
-            byte* heap,
+            HeapPointerResolver resolveList,
+            HeapPointerResolver resolveBuffer,
             int shufflesOffset,
             in ShufflerLayoutSpec layout,
             int[] specificTypes,
             List<HealRecord> healed,
-            out string error)
+            out string error,
+            Action<int> releaseOrphanedFloorList = null)
         {
             error = null;
             if (!layout.IsValid(out string layoutError))
@@ -131,7 +140,7 @@ namespace CrucibleRestoration
 
             try
             {
-                Heal(heap, shufflesOffset, layout, specificTypes, healed);
+                Heal(resolveList, resolveBuffer, shufflesOffset, layout, specificTypes, healed, releaseOrphanedFloorList);
                 return true;
             }
             catch (InvalidOperationException ex)
@@ -141,33 +150,83 @@ namespace CrucibleRestoration
             }
         }
 
+        public static unsafe bool TryHeal(
+            byte* heap,
+            int shufflesOffset,
+            in ShufflerLayoutSpec layout,
+            int[] specificTypes,
+            List<HealRecord> healed,
+            out string error,
+            Action<int> releaseOrphanedFloorList = null)
+        {
+            if (heap == null)
+            {
+                error = "Frame heap base is null.";
+                return false;
+            }
+            HeapPointerResolver flat = off => heap + off;
+            return TryHeal(flat, flat, shufflesOffset, layout, specificTypes, healed, out error, releaseOrphanedFloorList);
+        }
+
         public static unsafe int Heal(
             byte* heap,
             int shufflesOffset,
             in ShufflerLayoutSpec layout,
             int[] specificTypes,
-            List<HealRecord> healed)
+            List<HealRecord> healed,
+            Action<int> releaseOrphanedFloorList = null)
         {
             if (heap == null) throw new InvalidOperationException("Frame heap base is null.");
-            if (shufflesOffset == 0) return 0;
-            if (shufflesOffset < 0) throw new InvalidOperationException($"Negative shuffler list offset {shufflesOffset}.");
+            HeapPointerResolver flat = off => heap + off;
+            return Heal(flat, flat, shufflesOffset, layout, specificTypes, healed, releaseOrphanedFloorList);
+        }
 
-            byte* header = heap + shufflesOffset;
+        // Resolves every QList header and backing buffer individually so Quantum's
+        // segmented PageBasedHeap (multi-segment encoded Ptr values) is never indexed
+        // as a single contiguous base + offset allocation.
+        public static unsafe int Heal(
+            HeapPointerResolver resolveList,
+            HeapPointerResolver resolveBuffer,
+            int shufflesOffset,
+            in ShufflerLayoutSpec layout,
+            int[] specificTypes,
+            List<HealRecord> healed,
+            Action<int> releaseOrphanedFloorList = null)
+        {
+            if (resolveList == null || resolveBuffer == null)
+                throw new InvalidOperationException("Heap pointer resolvers must not be null.");
+            if (shufflesOffset == 0) return 0;
+            if (shufflesOffset < 0 || (shufflesOffset & 3) != 0)
+                throw new InvalidOperationException($"Invalid shuffler list offset {shufflesOffset}.");
+
+            byte* header = resolveList(shufflesOffset);
+            if (header == null)
+                throw new InvalidOperationException($"ResolveList returned null for shuffler offset {shufflesOffset}.");
+
             int count = *(int*)(header + layout.QListCountOffset);
+            int capacity = *(int*)(header + layout.QListCapacityOffset);
             int stride = *(int*)(header + layout.QListStrideOffset);
             int items = *(int*)(header + layout.QListItemsOffset);
 
-            if (count < 0 || count > MaxEntries) throw new InvalidOperationException($"Shuffler entry count {count} out of range.");
+            if (count < 0 || count > MaxEntries)
+                throw new InvalidOperationException($"Shuffler entry count {count} out of range.");
+            if (capacity < 0 || count > capacity)
+                throw new InvalidOperationException($"Shuffler entry count {count} exceeds capacity {capacity}.");
             if (count == 0) return 0;
-            if (stride != layout.EntrySize || items <= 0)
+            if (stride != layout.EntrySize || items <= 0 || (items & 3) != 0)
             {
                 throw new InvalidOperationException($"Shuffler list layout stride={stride} expected={layout.EntrySize} items={items}.");
             }
 
+            byte* entriesBase = resolveBuffer(items);
+            if (entriesBase == null)
+                throw new InvalidOperationException($"ResolveBuffer returned null for shuffler items offset {items}.");
+
             var plan = new List<HealRecord>();
+            var orphanedFloorLists = new List<int>();
             for (int i = 0; i < count; i++)
             {
-                byte* entry = heap + items + (long)stride * i;
+                byte* entry = entriesBase + (long)stride * i;
                 int key = *(int*)(entry + layout.EntryKeyOffset);
                 if (key == 0) continue;
 
@@ -177,20 +236,29 @@ namespace CrucibleRestoration
                 int floorsOffset = *(int*)(listBase + layout.ListShuffledFloorsOffset);
 
                 int floorCount = 0;
-                if (floorsOffset < 0) throw new InvalidOperationException($"Negative floor list offset for type {key}.");
+                if (floorsOffset < 0 || (floorsOffset != 0 && (floorsOffset & 3) != 0))
+                    throw new InvalidOperationException($"Invalid floor list offset {floorsOffset} for type {key}.");
                 if (floorsOffset > 0)
                 {
-                    byte* floorHeader = heap + floorsOffset;
+                    byte* floorHeader = resolveList(floorsOffset);
+                    if (floorHeader == null)
+                        throw new InvalidOperationException($"ResolveList returned null for floor list offset {floorsOffset} (type {key}).");
                     floorCount = *(int*)(floorHeader + layout.QListCountOffset);
+                    int floorCapacity = *(int*)(floorHeader + layout.QListCapacityOffset);
                     int floorStride = *(int*)(floorHeader + layout.QListStrideOffset);
-                    if (floorCount < 0 || floorCount > MaxFloors || (floorCount > 0 && floorStride != layout.GeneratedEntrySize))
+                    if (floorCount < 0 || floorCount > MaxFloors ||
+                        floorCapacity < 0 || floorCount > floorCapacity ||
+                        (floorCount > 0 && floorStride != layout.GeneratedEntrySize))
                     {
-                        throw new InvalidOperationException($"Floor list layout type={key} count={floorCount} stride={floorStride} expected={layout.GeneratedEntrySize}.");
+                        throw new InvalidOperationException($"Floor list layout type={key} count={floorCount} capacity={floorCapacity} stride={floorStride} expected={layout.GeneratedEntrySize}.");
                     }
                 }
 
                 Decision decision = Classify(key, floorCount, readIndex, Contains(specificTypes, key));
                 if (decision.Action == HealAction.Keep) continue;
+
+                if (decision.Action == HealAction.Orphan && floorsOffset > 0)
+                    orphanedFloorLists.Add(floorsOffset);
 
                 plan.Add(new HealRecord
                 {
@@ -210,7 +278,7 @@ namespace CrucibleRestoration
             int next = 0;
             for (int i = 0; i < count; i++)
             {
-                byte* entry = heap + items + (long)stride * i;
+                byte* entry = entriesBase + (long)stride * i;
                 HealAction action = next < plan.Count && plan[next].Index == i ? plan[next++].Action : HealAction.Keep;
                 if (action == HealAction.Orphan) continue;
 
@@ -221,7 +289,7 @@ namespace CrucibleRestoration
 
                 if (write != i)
                 {
-                    byte* to = heap + items + (long)stride * write;
+                    byte* to = entriesBase + (long)stride * write;
                     Buffer.MemoryCopy(entry, to, layout.EntrySize, layout.EntrySize);
                 }
 
@@ -230,11 +298,19 @@ namespace CrucibleRestoration
 
             for (int i = write; i < count; i++)
             {
-                byte* vacated = heap + items + (long)stride * i;
+                byte* vacated = entriesBase + (long)stride * i;
                 new Span<byte>(vacated, layout.EntrySize).Clear();
             }
 
             *(int*)(header + layout.QListCountOffset) = write;
+
+            // Only invoke an explicitly verified native release helper after compaction succeeds.
+            if (releaseOrphanedFloorList != null)
+            {
+                for (int i = 0; i < orphanedFloorLists.Count; i++)
+                    releaseOrphanedFloorList(orphanedFloorLists[i]);
+            }
+
             healed?.AddRange(plan);
             return plan.Count;
         }

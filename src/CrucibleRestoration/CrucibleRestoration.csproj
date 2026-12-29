@@ -3,7 +3,7 @@
   <PropertyGroup>
     <AssemblyName>CrucibleRestoration</AssemblyName>
     <RootNamespace>CrucibleRestoration</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>2.0.0</Version>
     <MelonDeployFolder>Mods</MelonDeployFolder>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
@@ -53,6 +53,10 @@
       <HintPath>$(VendorGeneratedDir)\Il2Cppmoon.common.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="Il2Cppmoon.telemetria">
+      <HintPath>$(VendorGeneratedDir)\Il2Cppmoon.telemetria.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Il2Cppmscorlib">
       <HintPath>$(VendorGeneratedDir)\Il2Cppmscorlib.dll</HintPath>
       <Private>false</Private>
@@ -63,6 +67,14 @@
     </Reference>
     <Reference Include="Il2CppSystem.Core">
       <HintPath>$(VendorGeneratedDir)\Il2CppSystem.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppAK.Wwise.Unity.API">
+      <HintPath>$(VendorGeneratedDir)\Il2CppAK.Wwise.Unity.API.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.AnimationModule">
+      <HintPath>$(VendorGeneratedDir)\UnityEngine.AnimationModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.CoreModule">

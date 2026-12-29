@@ -16,11 +16,15 @@ namespace CrucibleRestoration
 {
     internal static unsafe partial class EchoTrialHooks
     {
-        private static readonly Dictionary<IntPtr, ShieldClawBinding> ShieldClaws = new();
+        private static readonly Dictionary<IntPtr, CombatantRegistration> ShieldClaws = new();
+        private static readonly Dictionary<IntPtr, long> BindRetryAfter = new();
+        private static readonly List<CombatantRegistration> LateUpdateSnapshot = new();
         private static readonly List<ShieldCulling> PendingShieldRestores = new();
         private static long _nextShieldRestoreRetry;
         private static volatile IntPtr[] _visibleShieldRigs = Array.Empty<IntPtr>();
         private static int _shieldClawWarnings;
+        private const int RigBindRetryMs = 250;
+        private const int MaxHeldSocketAttempts = 5;
 
         private static void InstallBrokenVowShieldClaw(PatchOwner harmony)
         {
@@ -46,23 +50,40 @@ namespace CrucibleRestoration
         private static void ResetBrokenVowShieldClaw()
         {
             _visibleShieldRigs = Array.Empty<IntPtr>();
-            foreach (var binding in ShieldClaws.Values) binding.Release();
+            var snapshot = new List<CombatantRegistration>(ShieldClaws.Count);
+            foreach (var entry in ShieldClaws.Values) snapshot.Add(entry);
             ShieldClaws.Clear();
+            BindRetryAfter.Clear();
+            LateUpdateSnapshot.Clear();
+            for (int i = 0; i < snapshot.Count; i++) snapshot[i].Release();
+            // Retain failed restores for surviving animators so AlwaysAnimate never becomes a baseline.
             RetryShieldRestores();
-            PendingShieldRestores.Clear();
             _shieldClawWarnings = 0;
+        }
+
+        private static void SnapshotCombatants(List<CombatantRegistration> buffer)
+        {
+            buffer.Clear();
+            foreach (var entry in ShieldClaws.Values) buffer.Add(entry);
         }
 
         internal static void LateUpdateBrokenVow()
         {
             if (!_installed || ShieldClaws.Count == 0) return;
-            foreach (var binding in ShieldClaws.Values)
+            SnapshotCombatants(LateUpdateSnapshot);
+            for (int i = 0; i < LateUpdateSnapshot.Count; i++)
             {
-                try { binding.LateUpdate(); }
+                var entry = LateUpdateSnapshot[i];
+                if (!ShieldClaws.TryGetValue(entry.ViewPointer, out var current) || !ReferenceEquals(current, entry))
+                    continue;
+                var rig = entry.Rig;
+                if (rig == null) continue;
+                try { rig.LateUpdate(); }
                 catch (Exception error) { ReportShieldClawError("socket", error); }
-                try { binding.SettleCloth(); }
+                try { rig.SettleCloth(); }
                 catch (Exception error) { ReportShieldClawError("cloth", error); }
             }
+            LateUpdateSnapshot.Clear();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -100,46 +121,99 @@ namespace CrucibleRestoration
                 RetryShieldRestores();
                 // A repeated bind for the same entity can also straddle a session glitch.
                 bool rush = IsBossRush(frame);
-                if (previous != null && !previous.TryContinueSession(rush)) return;
-                if (!rush || !TracksView(ResolveBossRushRole(frame, entity), role)) return;
+                if (previous != null)
+                {
+                    if (previous.Rig != null && !previous.Rig.TryContinueSession(rush)) return;
+                    if (!rush || !TracksView(ResolveBossRushRole(frame, entity), role)) return;
+                    UpdateCombatantRig(previous, view, frame);
+                    return;
+                }
+                if (!rush || !TracksView(ResolveBossRushRole(frame, entity), role))
+                {
+                    BindRetryAfter[pointer] = Environment.TickCount64 + RigBindRetryMs;
+                    return;
+                }
+                BindRetryAfter.Remove(pointer);
                 var body = role == Role.Executioner ? view.Cast<ExecutionerView>() : null;
-                if (body != null && body.m_charType != CharacterType.Executioner) return;
-                var binding = new ShieldClawBinding(pointer, view, entity, body, body != null ? body.ShieldAnimator : view.CharacterAnimator);
-                if (previous != null) ReleaseShieldClawByPointer(pointer);
-                ShieldClaws.Add(pointer, binding);
-                binding.Update(view, frame);
+                // Register lightweight combatant identity before optional cosmetic rig setup
+                // so a transient rig failure can never hide the Boss Rush HUD bar.
+                var entry = new CombatantRegistration(pointer, view, entity, role, body);
+                ShieldClaws.Add(pointer, entry);
+                UpdateCombatantRig(entry, view, frame);
             }
             catch (Exception error)
             {
+                if (pointer != IntPtr.Zero) BindRetryAfter[pointer] = Environment.TickCount64 + RigBindRetryMs;
                 ShieldClawFault(pointer, view, "bind", error);
             }
+        }
+
+        private static void UpdateCombatantRig(CombatantRegistration entry, CharacterView view, Frame frame)
+        {
+            if (entry.Rig == null)
+            {
+                long now = Environment.TickCount64;
+                if (now < entry.NextRigRetryTick) return;
+                try
+                {
+                    if (entry.Body != null && entry.Body.m_charType != CharacterType.Executioner)
+                    {
+                        entry.NextRigRetryTick = now + RigBindRetryMs;
+                        return;
+                    }
+                    var moon = entry.Body != null ? entry.Body.ShieldAnimator : view.CharacterAnimator;
+                    entry.Rig = new ShieldClawBinding(entry.ViewPointer, view, entry.Entity, entry.Body, moon);
+                    entry.NextRigRetryTick = 0;
+                }
+                catch (Exception error)
+                {
+                    entry.NextRigRetryTick = now + RigBindRetryMs;
+                    ReportShieldClawError("rig init", error);
+                    return;
+                }
+            }
+            entry.Rig.Update(view, frame);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixUpdateShieldClaw(CharacterView __instance, Frame __1, EntityRef __2)
         {
             if (!_installed || ReferenceEquals(__instance, null)) return;
-            if (ShieldClaws.Count == 0 && PendingShieldRestores.Count == 0) return;
             IntPtr pointer = IntPtr.Zero;
             try
             {
                 // OnUpdate runs for every character; don't retry a failed setter once per NPC.
                 if (PendingShieldRestores.Count != 0 && Environment.TickCount64 >= _nextShieldRestoreRetry)
                     RetryShieldRestores();
-                if (ShieldClaws.Count == 0) return;
-                if (!TryGetShieldViewPointer(__instance, out pointer) || !ShieldClaws.TryGetValue(pointer, out var binding)) return;
+                bool isCandidate = __instance is ExecutionerView || __instance is ExecutionerShieldView;
+                if (ShieldClaws.Count == 0 && !isCandidate) return;
+                if (!TryGetShieldViewPointer(__instance, out pointer)) return;
+                if (!ShieldClaws.TryGetValue(pointer, out var entry))
+                {
+                    if (!isCandidate || ReferenceEquals(__1, null) || !__2.IsValid || __instance == null || __instance.IsDead)
+                        return;
+                    if (BindRetryAfter.TryGetValue(pointer, out long retryAt) && Environment.TickCount64 < retryAt)
+                        return;
+                    var role = __instance is ExecutionerView ? Role.Executioner : Role.BulwarkShield;
+                    BindShieldClaw(__instance, __1, __2, role);
+                    return;
+                }
                 if (__instance == null)
                 {
                     ReleaseShieldClawByPointer(pointer);
                     return;
                 }
                 bool valid = __2.IsValid;
-                bool matches = binding.Entity == __2;
+                bool matches = entry.Entity == __2;
                 bool dead = (!valid || matches) && __instance.IsDead;
                 var decision = CheckView(!ReferenceEquals(__1, null), valid, matches, dead);
                 if (decision == UpdateDecision.Release) ReleaseShieldClawByPointer(pointer);
-                else if (decision == UpdateDecision.Update && binding.TryContinueSession(IsBossRush(__1)))
-                    binding.Update(__instance, __1);
+                else if (decision == UpdateDecision.Update)
+                {
+                    bool rush = IsBossRush(__1);
+                    if (entry.Rig != null && !entry.Rig.TryContinueSession(rush)) return;
+                    if (rush) UpdateCombatantRig(entry, __instance, __1);
+                }
             }
             catch (Exception error)
             {
@@ -176,8 +250,8 @@ namespace CrucibleRestoration
         // Never call a Unity operator on a collected wrapper.
         private static IntPtr CachedShieldViewPointer(CharacterView view)
         {
-            foreach (var binding in ShieldClaws.Values)
-                if (ReferenceEquals(binding.View, view)) return binding.ViewPointer;
+            foreach (var entry in ShieldClaws.Values)
+                if (ReferenceEquals(entry.View, view)) return entry.ViewPointer;
             return IntPtr.Zero;
         }
 
@@ -190,14 +264,15 @@ namespace CrucibleRestoration
                 ReleaseShieldClawByPointer(pointer);
                 return;
             }
-            if (ShieldClaws.TryGetValue(pointer, out var binding)) binding.OnFault();
+            if (ShieldClaws.TryGetValue(pointer, out var entry)) entry.Rig?.OnFault();
         }
 
         private static void ReleaseShieldClawByPointer(IntPtr viewPointer)
         {
-            if (!ShieldClaws.Remove(viewPointer, out var binding)) return;
+            BindRetryAfter.Remove(viewPointer);
+            if (!ShieldClaws.Remove(viewPointer, out var entry)) return;
             PublishShieldRigVisibility();
-            binding.Release();
+            entry.Release();
         }
 
         private static void RetryShieldRestores()
@@ -222,8 +297,8 @@ namespace CrucibleRestoration
         private static void PublishShieldRigVisibility()
         {
             var rigs = new List<IntPtr>(ShieldClaws.Count);
-            foreach (var binding in ShieldClaws.Values)
-                if (binding.Active) rigs.Add(binding.RigPointer);
+            foreach (var entry in ShieldClaws.Values)
+                if (entry.Rig is { Active: true } rig) rigs.Add(rig.RigPointer);
             _visibleShieldRigs = rigs.ToArray();
         }
 
@@ -258,7 +333,9 @@ namespace CrucibleRestoration
 
             internal bool TryRestore()
             {
+                if (ReferenceEquals(Target, null) || Target.WasCollected) return true;
                 try { Restore(); return true; }
+                catch (ObjectCollectedException) { return true; }
                 catch (Exception error) { ReportShieldClawError("restore", error); return false; }
             }
         }
@@ -270,6 +347,33 @@ namespace CrucibleRestoration
 
             internal static void Apply(MoonAnimation idle, GameObject root) =>
                 Sample.Invoke(Clip.GetValue(idle.Cast<ClipAnimation>()), new object[] { root, 0f });
+        }
+
+        private sealed class CombatantRegistration
+        {
+            internal readonly IntPtr ViewPointer;
+            internal readonly CharacterView View;
+            internal readonly EntityRef Entity;
+            internal readonly Role Role;
+            internal readonly ExecutionerView Body;
+            internal ShieldClawBinding Rig;
+            internal long NextRigRetryTick;
+
+            internal CombatantRegistration(IntPtr viewPointer, CharacterView view, EntityRef entity, Role role, ExecutionerView body)
+            {
+                ViewPointer = viewPointer;
+                View = view;
+                Entity = entity;
+                Role = role;
+                Body = body;
+            }
+
+            internal void Release()
+            {
+                var rig = Rig;
+                Rig = null;
+                rig?.Release();
+            }
         }
 
         private sealed class ShieldClawBinding
@@ -286,8 +390,10 @@ namespace CrucibleRestoration
             private readonly Transform _joint;
             private RigMode _mode;
             private BrokenVowClothPolicy.ResetWindow _cloth;
+            private long _nextClothRecheckTick;
             private bool _bodyUpdated;
-            private bool _checkedHeldSocket;
+            private int _heldSocketAttempts;
+            private long _nextHeldSocketRetryTick;
             private ShieldCulling _culling;
             private SeedState _seed;
             private bool _loggedActivation;
@@ -330,37 +436,56 @@ namespace CrucibleRestoration
             // simulation once against the animated body, never its frozen pool pose.
             internal void SettleCloth()
             {
-                if (!_bodyUpdated || !_cloth.Pending || IsViewCollected(_body) || _body == null || _body.IsDead) return;
+                if (!_bodyUpdated || IsViewCollected(_body) || _body == null || _body.IsDead) return;
                 _bodyUpdated = false;
                 var animator = _body.CharacterAnimator;
-                if (!_cloth.Tick(animator != null && animator.IsConnectedToPlayableGraph && animator.IsVisible &&
-                        !animator.IsSuspended && !animator.IsInPreview && !_body.DisablesClothSims)) return;
+                bool hasPose = animator != null && animator.IsConnectedToPlayableGraph && animator.IsVisible &&
+                    !animator.IsSuspended && !animator.IsInPreview && !_body.DisablesClothSims;
+                if (!hasPose) return;
                 var registered = _body.m_registeredCloth;
                 if (registered is not { WasCollected: false }) return;
-                for (int i = 0; i < registered.Count; ++i)
+                long now = Environment.TickCount64;
+                if (!_cloth.Pending && now < _nextClothRecheckTick) return;
+                bool anyReadySim = false;
+                int count = registered.Count;
+                for (int i = 0; i < count; ++i)
                 {
-                    var cloth = registered[i];
-                    if (cloth is not { WasCollected: false } || cloth == null || !cloth.isActiveAndEnabled ||
-                        !cloth.StartEnabled || !cloth.m_clothInitialized || cloth.RootTransform == null) continue;
-                    var part = BrokenVowClothPolicy.Identify(cloth.gameObject.name, cloth.RootTransform.name,
-                        cloth.m_ownerCharacter == _body);
-                    if (!_cloth.Needs(part) || cloth.IsDisabledByOwnerCharacter || cloth.SharedParameters == null ||
-                        cloth.GetSimulationId() < 0 || !cloth.SimulationValid()) continue;
-                    // Interop emits two indistinguishable zero-argument constructors.
-                    // Use a fresh zeroed box, with no sim cache or shared override.
-                    RuntimeHelpers.RunClassConstructor(typeof(MoonClothCinematicControl).TypeHandle);
-                    var box = IL2CPP.il2cpp_object_new(Il2CppClassPointerStore<MoonClothCinematicControl>.NativeClassPtr);
-                    if (box == IntPtr.Zero) return;
-                    cloth.TriggerReset(new MoonClothCinematicControl(box)
+                    try
                     {
-                        SimulationEnabled = true,
-                        SkipInitialization = false,
-                        CustomShotPreroll = 0f,
-                        ResetType = MoonClothComponentBase.SimulationResetType.FullReset
-                    });
-                    _cloth.Applied(part);
-                    _logBuffer?.EnqueueInfo($"[broken-vow-cloth] reset={part}");
+                        var cloth = registered[i];
+                        if (cloth is not { WasCollected: false } || cloth == null || !cloth.isActiveAndEnabled ||
+                            !cloth.StartEnabled || !cloth.m_clothInitialized || cloth.RootTransform == null) continue;
+                        var part = BrokenVowClothPolicy.Identify(cloth.gameObject.name, cloth.RootTransform.name,
+                            cloth.m_ownerCharacter == _body);
+                        if (part == BrokenVowClothPolicy.Part.None || cloth.IsDisabledByOwnerCharacter ||
+                            cloth.SharedParameters == null) continue;
+                        int simId = cloth.GetSimulationId();
+                        if (simId < 0 || !cloth.SimulationValid()) continue;
+                        anyReadySim = true;
+                        if (!_cloth.Needs(part, cloth.Pointer, simId)) continue;
+                        // Interop emits two indistinguishable zero-argument constructors.
+                        // Use a fresh zeroed box, with no sim cache or shared override.
+                        RuntimeHelpers.RunClassConstructor(typeof(MoonClothCinematicControl).TypeHandle);
+                        var box = IL2CPP.il2cpp_object_new(Il2CppClassPointerStore<MoonClothCinematicControl>.NativeClassPtr);
+                        if (box == IntPtr.Zero) continue;
+                        cloth.TriggerReset(new MoonClothCinematicControl(box)
+                        {
+                            SimulationEnabled = true,
+                            SkipInitialization = false,
+                            CustomShotPreroll = 0f,
+                            ResetType = MoonClothComponentBase.SimulationResetType.FullReset
+                        });
+                        _cloth.Applied(part, cloth.Pointer, simId);
+                        _logBuffer?.EnqueueInfo($"[broken-vow-cloth] reset={part} sim={simId}");
+                    }
+                    catch (Exception error)
+                    {
+                        // Isolate failures per cloth component so one bad component cannot starve the other.
+                        ReportShieldClawError("cloth", error);
+                    }
                 }
+                if (_cloth.Pending) _cloth.Tick(anyReadySim);
+                else if (anyReadySim) _nextClothRecheckTick = now + 500;
             }
 
             internal void LateUpdate()
@@ -379,7 +504,7 @@ namespace CrucibleRestoration
                 if (!AnchorToSocket(_mode, count, count == 1 && queue[0].m_animation?.Pointer == idle.Pointer,
                         Other(layer.m_currentAnimation) || Other(layer.m_transitionTargetAnimation))) return;
                 RestoreSocketPose();
-                if (_checkedHeldSocket || !_body.WeaponLftHandIsShield) return;
+                if (!_body.WeaponLftHandIsShield) return;
                 var weapon = _body.WeaponLftHand;
                 if (weapon == null || _rig.parent?.parent != weapon.transform) return;
                 var socket = _body.AvatarView?.LeftHandShieldSocket;
@@ -387,13 +512,28 @@ namespace CrucibleRestoration
                 // Only repair a view still in the prefab hierarchy. A different
                 // parent can belong to a native handoff, even with idle queued.
                 var parent = weapon.transform.parent;
-                if (parent == socket) { _checkedHeldSocket = true; return; }
+                if (parent == socket)
+                {
+                    _heldSocketAttempts = 0;
+                    _nextHeldSocketRetryTick = 0;
+                    return;
+                }
                 if (parent != _body.transform) return;
+                if (_heldSocketAttempts >= MaxHeldSocketAttempts) return;
+                long now = Environment.TickCount64;
+                if (now < _nextHeldSocketRetryTick) return;
                 var scale = _body.m_originalWeaponLftScale;
                 if (scale.x == 0f || scale.y == 0f || scale.z == 0f) return;
-                _checkedHeldSocket = true;
+                _heldSocketAttempts++;
+                _nextHeldSocketRetryTick = now + 100L * _heldSocketAttempts;
                 _body.SocketLeftWeapon();
-                _logBuffer?.EnqueueInfo($"[broken-vow-claw] native socket restored={weapon.transform.parent == socket}");
+                bool restored = weapon.transform.parent == socket;
+                if (restored)
+                {
+                    _heldSocketAttempts = 0;
+                    _nextHeldSocketRetryTick = 0;
+                }
+                _logBuffer?.EnqueueInfo($"[broken-vow-claw] native socket restored={restored} attempt={_heldSocketAttempts}");
             }
 
             internal bool TryContinueSession(bool rush)
@@ -426,7 +566,8 @@ namespace CrucibleRestoration
                 var mode = _moon == null ? RigMode.Inactive : ReadMode(view, frame);
                 if (mode == RigMode.Inactive)
                 {
-                    _checkedHeldSocket = false;
+                    _heldSocketAttempts = 0;
+                    _nextHeldSocketRetryTick = 0;
                     Restore();
                     return;
                 }
@@ -437,14 +578,18 @@ namespace CrucibleRestoration
                 if (!_moon.IsRegisteredToManager) _moon.UpdateSystemRegistration();
                 _seed.Enter(mode);
                 _mode = mode;
-                if (mode != RigMode.Held) _checkedHeldSocket = false;
+                if (mode != RigMode.Held)
+                {
+                    _heldSocketAttempts = 0;
+                    _nextHeldSocketRetryTick = 0;
+                }
                 if (mode == RigMode.Timeline) return; // A and B own their clocks, priorities and root motion.
 
                 var layer = _moon.BaseLayer;
                 var queue = layer?.m_activeAnimations;
                 if (queue == null) return;
                 int count = queue.Count;
-                if (_seed.Attempts >= MaxSeedAttempts || (count != 0 && !_seed.NeedsSeed)) return;
+                if (count != 0 && (_seed.Attempts >= MaxSeedAttempts || !_seed.NeedsSeed)) return;
                 var idle = _body.ShieldIdleAnimation;
                 if (idle == null) return;
                 bool Other(IAnimation clip) => clip != null && clip.Pointer != idle.Pointer;
@@ -454,7 +599,14 @@ namespace CrucibleRestoration
 
                 // OnDisable clears the layers. OnBound does not replay idle and native
                 // OnUpdate only plays it on a detached -> attached edge. Never stack it.
-                if (repair == IdleRepair.StartAndSeed) layer.Play(idle.Cast<IAnimation>(), 0, null, null);
+                if (repair == IdleRepair.StartAndSeed || repair == IdleRepair.StartOnly)
+                    layer.Play(idle.Cast<IAnimation>(), 0, null, null);
+                if (repair == IdleRepair.StartOnly)
+                {
+                    if (!_loggedSeed)
+                        _logBuffer?.EnqueueInfo($"[broken-vow-claw] held={repair} queuedBefore={count}");
+                    return;
+                }
                 _seed.BeginAttempt();
                 try
                 {

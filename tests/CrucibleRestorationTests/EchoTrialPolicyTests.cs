@@ -498,5 +498,61 @@ namespace CrucibleRestorationTests
             Assert.False(EchoTrialPolicy.ShouldSuppressCruciblePluginAction(interactWasPressed: false, cfg, overridesAllowed: true, foodBagUnlockReady: false));
             Assert.False(EchoTrialPolicy.ShouldSuppressCruciblePluginAction(interactWasPressed: true, cfg, overridesAllowed: true, foodBagUnlockReady: true));
         }
+
+        [Theory]
+        [InlineData(true, true, true, true, true, false, true)]
+        [InlineData(false, true, true, true, true, false, false)]
+        [InlineData(true, false, true, true, true, false, false)]
+        [InlineData(true, true, false, true, true, false, false)]
+        [InlineData(true, true, true, false, true, false, false)]
+        [InlineData(true, true, true, true, false, false, false)]
+        [InlineData(false, true, true, true, true, true, false)]
+        [InlineData(true, false, true, true, true, true, true)]
+        [InlineData(true, true, false, true, true, true, true)]
+        [InlineData(true, true, true, false, true, true, true)]
+        [InlineData(true, true, true, true, false, true, true)]
+        public void CanUseFoodReplacement_EnforcesAllFourBreakersSoloAndLockstepCoop(
+            bool hookInstalled,
+            bool foodBagBreaker,
+            bool traceHealBreaker,
+            bool pluginBreaker,
+            bool foodHudBreaker,
+            bool isCoop,
+            bool expected)
+        {
+            Assert.Equal(expected, EchoTrialPolicy.CanUseFoodReplacement(
+                hookInstalled, foodBagBreaker, traceHealBreaker, pluginBreaker, foodHudBreaker, isCoop));
+        }
+
+        [Fact]
+        public void BoonScreenHealControlTracker_CapturesAndRestoresOriginalVisibilityOnce()
+        {
+            var tracker = new BoonScreenHealControlTracker();
+            var screen = new System.IntPtr(0xBEEF);
+
+            Assert.True(tracker.Capture(screen, true, true, true, false, true, true));
+            Assert.False(tracker.Capture(screen, true, false, true, false, true, false));
+            Assert.Equal(1, tracker.TrackedCount);
+
+            Assert.True(tracker.TryTakeRestore(screen, out var restored));
+            Assert.True(restored.ButtonActive);
+            Assert.False(restored.CostActive);
+            Assert.True(restored.ScaleActive);
+            Assert.Equal(0, tracker.TrackedCount);
+            Assert.False(tracker.TryTakeRestore(screen, out _));
+        }
+
+        [Fact]
+        public void SessionLifecycleTracker_DetectsSessionReplacementWithoutMenu()
+        {
+            var tracker = new SessionLifecycleTracker();
+            long epoch1 = tracker.EnterRealm(1001L);
+            Assert.False(tracker.TryDetectSessionReplacement(1001L));
+            Assert.False(tracker.TryDetectSessionReplacement(0L));
+            Assert.True(tracker.TryMarkCoopParityLogged("hash-1"));
+            Assert.True(tracker.TryDetectSessionReplacement(2002L));
+            Assert.Equal(epoch1 + 1, tracker.SessionEpoch);
+            Assert.False(tracker.IsCoopParityLogged("hash-1"));
+        }
     }
 }

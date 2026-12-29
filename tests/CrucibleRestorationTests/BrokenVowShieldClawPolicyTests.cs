@@ -130,7 +130,7 @@ namespace CrucibleRestoration.Tests
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public void FailedSamplesRetryOnlyThePoseUntilTheNextHeldEpisode(bool timeline)
+        public void FailedSamplesStopSeedingButStillAllowEmptyQueueIdleRestart(bool timeline)
         {
             var seed = new SeedState();
             Assert.Equal(3, MaxSeedAttempts);
@@ -145,7 +145,7 @@ namespace CrucibleRestoration.Tests
             }
             seed.Enter(RigMode.Held);
             Assert.Equal(IdleRepair.None, Repair(Body(), seed.NeedsSeed, 1, true, false, seed.Attempts));
-            Assert.Equal(IdleRepair.None, Repair(Body(), seed.NeedsSeed, 0, false, false, seed.Attempts));
+            Assert.Equal(IdleRepair.StartOnly, Repair(Body(), seed.NeedsSeed, 0, false, false, seed.Attempts));
             seed.Enter(timeline ? RigMode.Timeline : RigMode.Inactive);
             seed.Enter(RigMode.Held);
             Assert.Equal(0, seed.Attempts);

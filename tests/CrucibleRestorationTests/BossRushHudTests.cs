@@ -6,56 +6,28 @@ namespace CrucibleRestorationTests
     public sealed class BossRushHudTests
     {
         private const int Zone = 1129824205;
-        private const int HuskZone = -1626030785;
+        private const int DonorAZone = -1626030785;
+        private const int DonorBZone = -874381071;
         private const int WarrickZone = 414716789;
 
         [Theory]
-        [InlineData("变异者沃里克", "堕落外壳")]
-        [InlineData("裂變者沃里克", "泥濘外殼")]
-        [InlineData("Warrick the Torn", "Wallowing Husk")]
-        [InlineData("Warrick l'Infecté", "Carcasse bourbeuse")]
-        [InlineData("Warrick il lacerato", "Guscio autocommiserante")]
-        [InlineData("Warrick der Entrissene", "Suhlende Hülle")]
-        [InlineData("Warrick el Guiñaposo", "Cascarón revolcándose")]
-        [InlineData("Warrick, o Infecto", "Casca Chafurdeira")]
-        [InlineData("토른 워릭", "구르는 껍질")]
-        [InlineData("Разделенный Варрик", "Тяжелый панцирь")]
-        [InlineData("異形化したウォリック", "ワロウイング・ハスク")]
-        [InlineData("Warrick Rozdarty", "Pogrążona Łuska")]
-        [InlineData("Çarpık Warrick", "Debelenen Kabuk")]
-        [InlineData("颠覆者达拉克", "颠覆者达拉克")]
-        [InlineData("custom label", "custom label")]
-        [InlineData(null, null)]
-        public void OnlyHuskReplacesTheReusedWarrickName(string original, string expected)
-        {
-            Assert.Equal(original, BossRushHudPolicy.ResolveName(WarrickZone, original));
-            Assert.Equal(expected, BossRushHudPolicy.ResolveName(HuskZone, original));
-            Assert.Equal(expected, BossRushHudPolicy.ResolveName(HuskZone, expected));
-        }
-
-        [Theory]
-        [InlineData(2, HuskZone, 0, false, HuskZone, 2)]
-        [InlineData(1, HuskZone, 0, false, HuskZone, 0)]
-        [InlineData(3, HuskZone, 0, false, HuskZone, 0)]
-        [InlineData(2, WarrickZone, 0, false, HuskZone, 0)]
-        [InlineData(2, HuskZone, 0, false, WarrickZone, 0)]
-        [InlineData(2, HuskZone, 0, false, null, 0)]
-        [InlineData(2, HuskZone, 1, false, HuskZone, 0)]
-        [InlineData(2, HuskZone, 0, true, HuskZone, 0)]
+        [InlineData(1, WarrickZone, 0, false, WarrickZone, 0)]
+        [InlineData(2, DonorAZone, 0, false, DonorAZone, 0)]
+        [InlineData(4, DonorAZone, 0, false, DonorAZone, 0)]
+        [InlineData(5, DonorBZone, 0, false, DonorBZone, 0)]
         [InlineData(2, Zone, 0, false, Zone, 0)]
         [InlineData(7, Zone, 0, false, null, 7)]
-        public void ReusedArenaRequiresTheMatchingPlayerRoomAndView(int room, int zone, long bounty,
-            bool duel, int? view, int expected) =>
+        [InlineData(7, Zone, 0, false, Zone, 7)]
+        [InlineData(7, Zone, 1, false, Zone, 0)]
+        [InlineData(7, Zone, 0, true, Zone, 0)]
+        public void ReusedArenaOnlyClaimsBrokenVowRoomSevenAndLeavesDonorZonesNative(int room, int zone, long bounty,
+            bool duel, int? view, int expected)
+        {
             Assert.Equal(expected, BossRushHudPolicy.ViewedRoom(room, zone, bounty, duel, view));
-
-        [Theory]
-        [InlineData("堕落外壳", true)]
-        [InlineData("变异者沃里克", false)]
-        [InlineData("颠覆者达拉克", false)]
-        [InlineData("custom label", false)]
-        [InlineData(null, false)]
-        public void ReleasingTheHuskLeavesNewBindingsAlone(string current, bool restore) =>
-            Assert.Equal(restore, BossRushHudPolicy.ShouldRestoreHuskName("变异者沃里克", current));
+            Assert.Equal("失落女猎手", BossRushHudPolicy.ResolveName(DonorAZone, "失落女猎手"));
+            Assert.Equal("变异者沃里克", BossRushHudPolicy.ResolveName(DonorAZone, "变异者沃里克"));
+            Assert.Equal("看守人", BossRushHudPolicy.ResolveName(DonorBZone, "看守人"));
+        }
 
         [Theory]
         [InlineData(Zone, 0, false, null, true)]
@@ -97,7 +69,7 @@ namespace CrucibleRestorationTests
         }
 
         [Theory]
-        [InlineData(6, "native body", "native shield", "破誓人", "壁壘")]
+        [InlineData(6, "native body", "native shield", "破誓人", "堡壘")]
         [InlineData(7, "native body", "native shield", "背誓人", "壁垒")]
         [InlineData(0, "Falstead Darak", "native shield", "Broken Vow", "Bulwark")]
         [InlineData(1, "Général Darak", "Rempart", "Serment brisé", "Rempart")]
@@ -108,6 +80,38 @@ namespace CrucibleRestorationTests
         {
             Assert.Equal(expectedBody, BossRushHudPolicy.ExecutionerName(language, body));
             Assert.Equal(expectedShield, BossRushHudPolicy.BulwarkName(language, shield));
+        }
+
+        [Fact]
+        public void SurvivingBodyInSlotZeroKeepsItsNonEnglishTranslation()
+        {
+            Assert.Equal("Serment brisé", BossRushHudPolicy.ResolveBarName(1, true, null,
+                (true, "Serment brisé"), (false, "Rempart")));
+            Assert.Equal("Serment brisé", BossRushHudPolicy.ResolveBarName(1, true, " ",
+                (true, "Serment brisé"), (false, "Rempart")));
+        }
+
+        [Fact]
+        public void HudNameCachePreservesTranslationsByLanguageRoleAndEntity()
+        {
+            var cache = new BossRushHudPolicy.HudNameCache();
+            cache.Sync(1, 100UL, 200UL);
+            cache.Store(1, true, 100UL, "Serment brisé");
+            cache.Store(1, false, 200UL, "Rempart");
+            Assert.Equal("Serment brisé", cache.Get(1, true, 100UL));
+            Assert.Equal("Rempart", cache.Get(1, false, 200UL));
+            Assert.True(cache.MatchesOtherRole(1, false, "Serment brisé"));
+            Assert.False(cache.MatchesOtherRole(1, false, "Rempart"));
+
+            // Shield dies: body keeps cached French label.
+            cache.Sync(1, 100UL, 0UL);
+            Assert.Equal("Serment brisé", cache.Get(1, true, 100UL));
+            Assert.Null(cache.Get(1, false, 200UL));
+
+            // Language change clears cached entries.
+            cache.Sync(2, 100UL, 0UL);
+            Assert.Null(cache.Get(1, true, 100UL));
+            Assert.Null(cache.Get(2, true, 100UL));
         }
 
         [Theory]
@@ -245,7 +249,7 @@ namespace CrucibleRestorationTests
 
         [Theory]
         [InlineData(0, "Broken Vow", "Bulwark")]
-        [InlineData(6, "破誓人", "壁壘")]
+        [InlineData(6, "破誓人", "堡壘")]
         [InlineData(7, "背誓人", "壁垒")]
         [InlineData(1, "Serment brisé", "Rempart")]
         public void SurvivingBulwarkReplacesTheExecutionerLabelInSlotZero(int language, string executioner, string bulwark)
@@ -292,5 +296,14 @@ namespace CrucibleRestorationTests
         [Fact]
         public void AnAttachedShieldAloneDoesNotOccupyASlot() =>
             Assert.Equal((-1, -1), BossRushHudPolicy.ResolveBarSlots(false, false, true));
+
+        [Fact]
+        public void BindingEntitySelectionUsesExplicitNewReaderEntities()
+        {
+            const ulong newBody = 101UL;
+            const ulong newShield = 202UL;
+            Assert.Equal(newBody, BossRushHudPolicy.SelectBindingEntity(body: true, newBody, newShield));
+            Assert.Equal(newShield, BossRushHudPolicy.SelectBindingEntity(body: false, newBody, newShield));
+        }
     }
 }

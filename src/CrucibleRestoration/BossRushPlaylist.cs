@@ -17,6 +17,8 @@ namespace CrucibleRestoration
         private static readonly ResolvePlaylistNative PlaylistDetour = ResolvePlaylist;
         private static NativeHook<ResolvePlaylistNative> _playlistHook;
         private static ResolvePlaylistNative _playlistOriginal;
+        private static int _playlistDetaching;
+        private static int _playlistInFlight;
         private static readonly object PlaylistLock = new();
         private static InfiniteDungeonPlaylist _template, _rush;
 
@@ -38,13 +40,17 @@ namespace CrucibleRestoration
 
         private static IntPtr ResolvePlaylist(AssetRefInfiniteDungeonPlaylist* self, IntPtr context, IntPtr method)
         {
-            var original = _playlistOriginal;
-            if (original == null) return IntPtr.Zero;
-            IntPtr result = original(self, context, method);
-            if (!_installed || self == null || self->Id.Value != BossRushPolicy.Playlist ||
-                context == IntPtr.Zero || result == IntPtr.Zero) return result;
+            if (!TryEnterNativeHook(ref _playlistDetaching, ref _playlistInFlight))
+                return IntPtr.Zero;
             try
             {
+                var original = System.Threading.Volatile.Read(ref _playlistOriginal);
+                if (original == null) return IntPtr.Zero;
+                IntPtr result = original(self, context, method);
+                if (!_installed || self == null || self->Id.Value != BossRushPolicy.Playlist ||
+                    context == IntPtr.Zero || result == IntPtr.Zero) return result;
+                try
+                {
                 var frame = new Il2CppSystem.Object(context).TryCast<Frame>();
                 if (frame == null || !BossRushPolicy.Enabled(SessionSafetyGate.ResolveFrame(frame, _config).Config))
                     return result;
@@ -63,10 +69,15 @@ namespace CrucibleRestoration
                     return _rush.Pointer;
                 }
             }
-            catch (Exception ex)
+                catch (Exception ex)
+                {
+                    LogDiagnosticRateLimited(_config, $"[boss-rush] Playlist unavailable: {ex.GetType().Name}");
+                    return result;
+                }
+            }
+            finally
             {
-                LogDiagnosticRateLimited(_config, $"[boss-rush] Playlist unavailable: {ex.GetType().Name}");
-                return result;
+                System.Threading.Interlocked.Decrement(ref _playlistInFlight);
             }
         }
 
@@ -132,6 +143,9 @@ namespace CrucibleRestoration
             }
             var context = frame.TryCast<IAssetResolutionContext>();
             if (context == null || reference.Id.Value != BossRushPolicy.Playlist) return Reject("context");
+            var content = _rushContent;
+            var reason = content.Refusal(frame.Game?.Pointer.ToInt64() ?? 0);
+            if (reason != null) return Reject($"boss-rush-content:{reason}");
             var list = reference.Get(context);
             if (list == null || list.Guid.Value != BossRushPolicy.Playlist ||
                 list.PlaylistType != InfiniteDungeonPlaylistType.BossRush ||
@@ -162,7 +176,7 @@ namespace CrucibleRestoration
                     !StreamingPayloadBridge.TryGetContentMask(frame, bucket.Id, entry.Nuggets[0].Id, out ulong mask) ||
                     mask == 0) return Reject("bucket-or-mask", i);
             }
-            return true;
+            return content.StillCurrent(_rushContent) || Reject("boss-rush-content-changed");
         }
 
         private static bool RushGenerated(Frame frame)
@@ -179,8 +193,9 @@ namespace CrucibleRestoration
                     entry.Chunk.Id.Value, entry.SpawnPoint.Id.Value) || entry.Nuggets is null || entry.Nuggets.Ptr.Offset == 0)
                     return false;
                 var nuggets = frame.ResolveList(entry.Nuggets);
-                if (nuggets == null || nuggets.IsDefault || nuggets.Count != 1 || nuggets[0].Id.Value != BossRushPolicy.Room(i).Nugget)
-                    return false;
+                if (nuggets == null || nuggets.IsDefault) return false;
+                int count = nuggets.Count;
+                if (!BossRushPolicy.ValidGeneratedContent(i, count, count == 1 ? nuggets[0].Id.Value : 0)) return false;
             }
             return true;
         }

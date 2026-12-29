@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using CrucibleRestoration.Diagnostics;
+using DarakDualBoss;
 using Il2CppMoon.TheLoop;
 using MelonLoader;
 using UnityEngine;
@@ -13,14 +14,16 @@ namespace CrucibleRestoration
     public sealed class EchoTrialMod : MelonMod
     {
         internal const string ModName = "Crucible Restoration";
-        internal const string ModVersion = "1.1.0";
+        internal const string ModVersion = "2.0.0";
 
+        private readonly DarakMod _darak = new();
         private readonly DiagnosticLogBuffer _logBuffer = new DiagnosticLogBuffer();
         private readonly SessionLifecycleTracker _sessionTracker = new SessionLifecycleTracker();
 
         private readonly EchoTrialConfig _config = EchoTrialConfig.CreateDefault().Normalize();
         private bool _hooksInstalled;
         private bool _audioAttempted;
+        private bool _tornDown;
         private RecorderState _reportedRecorderState;
 
         public override void OnInitializeMelon()
@@ -37,6 +40,13 @@ namespace CrucibleRestoration
         }
 
         public override void OnLateInitializeMelon()
+        {
+            // Keep the original patch order. Darak also runs outside the trials.
+            InstallTrialHooks();
+            _darak.Install(LoggerInstance);
+        }
+
+        private void InstallTrialHooks()
         {
             if (_logBuffer.Recorder != null) RecordAddons();
             try
@@ -64,7 +74,7 @@ namespace CrucibleRestoration
             catch (Exception ex)
             {
                 _hooksInstalled = false;
-                LoggerInstance.Error($"[init] Failed to install hooks cleanly; mod disabled: {ex}");
+                LoggerInstance.Error($"[init] Trial hooks disabled: {ex}");
             }
             finally
             {
@@ -75,13 +85,14 @@ namespace CrucibleRestoration
 
         public override void OnSceneWasLoaded(int buildIndex, string sceneName)
         {
+            _darak.OnSceneWasLoaded(sceneName);
             if (!_hooksInstalled || string.IsNullOrEmpty(sceneName)) return;
 
             if (EchoTrialPolicy.IsMainMenuScene(sceneName))
             {
                 _logBuffer.Recorder?.Menu();
                 _sessionTracker.ExitToMenu();
-                BossRushAudio.Clear();
+                BossRushAudio.InvalidateSession();
                 EchoTrialHooks.ResetForSessionExit();
                 LoggerInstance.Msg($"[session] Returned to '{sceneName}'; cleared per-session state and restored runtime asset overrides.");
             }
@@ -89,6 +100,7 @@ namespace CrucibleRestoration
 
         public override void OnUpdate()
         {
+            _darak.Update();
             if (_hooksInstalled)
             {
                 SessionSafetyGate.RefreshViewSessionFromMainThread(_sessionTracker, _logBuffer);
@@ -112,8 +124,14 @@ namespace CrucibleRestoration
             if (_hooksInstalled) EchoTrialHooks.LateUpdateBrokenVow();
         }
 
-        public override void OnApplicationQuit()
+        public override void OnApplicationQuit() => Teardown();
+
+        public override void OnDeinitializeMelon() => Teardown();
+
+        private void Teardown()
         {
+            if (_tornDown) return;
+            _tornDown = true;
             try
             {
                 _hooksInstalled = false;
@@ -125,6 +143,7 @@ namespace CrucibleRestoration
             }
             finally
             {
+                _darak.Shutdown();
                 var recorder = _logBuffer.Recorder;
                 _logBuffer.Recorder = null;
                 recorder?.Dispose();

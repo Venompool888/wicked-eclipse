@@ -6,7 +6,7 @@ Starting with **1.0.0**, `CrucibleRestoration` (formerly `EchoTrialRestoration`)
 - Shared-realm co-op, repeated pool re-entry, golden Echo Bag recovery, Echo Boon recovery, legacy Trial 1 entry, and offline Trial 1 **75%** enemy scaling are all active out of the box.
 - Use the **same DLL build** across peers. Compare `Build:` at startup and `[coop] parity=` on realm entry. Matchmaking and instanced realms remain gated.
 
-> **Upgrade note**: When upgrading from `EchoTrialRestoration`, delete old `Mods\EchoTrialRestoration.dll` before installing `Mods\CrucibleRestoration.dll` to avoid double-loading conflicts.
+> **Upgrading to 2.0.0** — Close the game. Move `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`, then replace `Mods/CrucibleRestoration.dll`. The standalone Darak plugin prevents the built-in encounter from loading.
 
 ## Golden Echo Bag
 

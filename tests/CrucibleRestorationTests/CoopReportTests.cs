@@ -98,6 +98,105 @@ namespace CrucibleRestorationTests
             Assert.Empty(report.Find("[coop-runtime]"));
             Assert.DoesNotContain("sensitive", report.Export());
             Assert.Contains("缺少运行状态", report.Summary());
+            Assert.Contains("损坏或无法解析的运行状态记录", report.Summary());
+        }
+
+        [Fact]
+        public void NewBossDropAndHudAndRescueRowsParseAndRecoverFlushesUnterminatedEofLine()
+        {
+            var report = Log(
+                "[coop-rescue] frame=10 hero=2 allowDowned=True floor=5",
+                "[coop-dive] frame=11 hero=2 clearedStaleTarget=9",
+                "[boss-drop] frame=12 entity=7 originalRaw=65536 -> 0",
+                "[boss-hud] bars=1->2 executionerSlot=0 shieldSlot=1");
+            Assert.Equal("65536", report.Rows.Single(r => r.Tag == "[boss-drop]").Get("originalRaw"));
+            Assert.Equal("1->2", report.Rows.Single(r => r.Tag == "[boss-hud]").Get("bars"));
+            Assert.Equal("True", report.Rows.Single(r => r.Tag == "[coop-rescue]").Get("allowDowned"));
+            Assert.Equal("9", report.Rows.Single(r => r.Tag == "[coop-dive]").Get("clearedStaleTarget"));
+
+            string engine =
+                "2026-12-23T11:00:00.000||Initialize engine version: 6000.3.0f1\n" +
+                "> Build Id: 36880\n" +
+                "2026-12-23T11:00:06.000||Disconnected: [Desync]"; // intentionally no trailing newline
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(engine));
+            var capture = CoopReport.Read(new StringReader(Raw(1000, Offer)));
+            Assert.True(capture.Recover(stream));
+            Assert.Contains(capture.Rows, r => r.Tag == "[disconnect]" && r.Get("reason") == "Desync");
+        }
+
+        [Fact]
+        public void MalformedRuntimeAlongsideHealthyRowFailsReadinessAndComparison()
+        {
+            var melon = CoopReport.FromMelon(new StringReader(Melon +
+                "[00:00:00.301] [Crucible_Restoration] " + Runtime + "\n" +
+                "[00:00:00.302] [Crucible_Restoration] [hooks] All OpenBeta CrucibleRestoration Harmony + NativeHook detours installed cleanly.\n" +
+                "[00:00:00.303] [Crucible_Restoration] [coop-runtime] requested=4096 active=81 player=sensitive\n"));
+            Assert.True(melon.HasLoss);
+            Assert.Contains(CoopReport.InvalidRuntimeFault, melon.Export());
+            Assert.DoesNotContain("sensitive", melon.Export());
+            Assert.False(new CoopReport.RuntimeCheck(melon.Rows).Ready);
+            Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(Log(Runtime), melon).Describe());
+
+            var exported = CoopReport.Read(new StringReader(melon.Export()));
+            Assert.False(new CoopReport.RuntimeCheck(exported.Rows).Ready);
+            Assert.Contains("损坏或无法解析的运行状态记录", exported.Summary());
+
+            var capture = Log(Runtime, "[coop-runtime] requested=4096 active=81 broken");
+            Assert.False(new CoopReport.RuntimeCheck(capture.Rows).Ready);
+            Assert.Contains(CoopReport.InvalidRuntimeFault, capture.Export());
+            Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(Log(Runtime), capture).Describe());
+
+            // Bad timestamp / oversized envelope / leading whitespace must still emit runtime/hooks fault and fail readiness.
+            var badEnvelope = CoopReport.Read(new StringReader(Raw(1000, Runtime) +
+                "badms [coop-runtime] requested=4096 active=81\n" +
+                "999999999999 [hooks] installed=False\n"));
+            Assert.True(badEnvelope.HasRuntimeFault);
+            Assert.True(badEnvelope.HasHooksFault);
+            Assert.Contains(CoopReport.InvalidRuntimeFault, badEnvelope.Export());
+            Assert.Contains(CoopReport.InvalidHooksFault, badEnvelope.Export());
+            Assert.False(new CoopReport.RuntimeCheck(badEnvelope.Rows, badEnvelope.HasRuntimeFault, badEnvelope.HasHooksFault).Ready);
+
+            var whitespaceHooks = CoopReport.Read(new StringReader(Raw(1000, Runtime) +
+                "badms  [hooks] installed=False\n"));
+            Assert.True(whitespaceHooks.HasHooksFault);
+            Assert.Contains(CoopReport.InvalidHooksFault, whitespaceHooks.Export());
+            Assert.False(new CoopReport.RuntimeCheck(whitespaceHooks.Rows, whitespaceHooks.HasRuntimeFault, whitespaceHooks.HasHooksFault).Ready);
+        }
+
+        [Fact]
+        public void RecoverDoesNotDoubleCountLiveOversizedEngineLines()
+        {
+            string engine =
+                "2026-12-23T11:00:00.000||Initialize engine version: 6000.3.0f1\n" +
+                "> Build Id: 36880\n" +
+                new string('x', 2200) + "\n";
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(engine));
+            var capture = CoopReport.Read(new StringReader(Raw(1000, Offer, "[lost] count=1")));
+            Assert.True(capture.Recover(stream));
+            Assert.Single(capture.Rows, r => r.Tag == "[lost]");
+        }
+
+        [Fact]
+        public void MalformedHookLineAlongsideHealthyRowFailsReadinessAndComparison()
+        {
+            var melon = CoopReport.FromMelon(new StringReader(Melon +
+                "[00:00:00.301] [Crucible_Restoration] " + Runtime + "\n" +
+                "[00:00:00.302] [Crucible_Restoration] [hooks] All OpenBeta CrucibleRestoration Harmony + NativeHook detours installed cleanly.\n" +
+                "[00:00:00.303] [Crucible_Restoration] [hooks] truncated private\n"));
+            Assert.True(melon.HasLoss);
+            Assert.Contains(CoopReport.InvalidHooksFault, melon.Export());
+            Assert.DoesNotContain("private", melon.Export());
+            Assert.False(new CoopReport.RuntimeCheck(melon.Rows).Ready);
+            Assert.DoesNotContain("运行状态一致", CoopComparison.Compare(Log(Runtime), melon).Describe());
+        }
+
+        [Fact]
+        public void ConflictingBuildOrRulesHeadersAreFlaggedInComparison()
+        {
+            var conflict = Log(Runtime, Build.Replace("abcde12", "9999999"), Rules.Replace("legacy=True", "legacy=False"));
+            var text = CoopComparison.Compare(Log(Runtime), conflict).Describe();
+            Assert.Contains("构建记录相互矛盾", text);
+            Assert.Contains("配置记录相互矛盾", text);
         }
 
         [Fact]
@@ -562,6 +661,38 @@ namespace CrucibleRestorationTests
             Assert.Contains("构建不同", text);
             Assert.Contains("配置不同", text);
             Assert.Contains("插件不同", text);
+        }
+
+        [Fact]
+        public void MalformedTabAndLeadingSpaceRuntimeAndHooksLinesFailReadiness()
+        {
+            string rawTabHooks = Raw(20, Runtime) + "badms\t[hooks] installed=False\n";
+            var tabReport = CoopReport.Read(new StringReader(rawTabHooks));
+            Assert.True(tabReport.HasHooksFault);
+            Assert.True(tabReport.HasLoss);
+            Assert.Contains(CoopReport.InvalidHooksFault, tabReport.Export());
+            Assert.False(new CoopReport.RuntimeCheck(tabReport.Rows, tabReport.HasRuntimeFault, tabReport.HasHooksFault).Ready);
+
+            string rawSpaceRuntime = Raw(20, Runtime) + "  badms [coop-runtime] active=81\n";
+            var spaceReport = CoopReport.Read(new StringReader(rawSpaceRuntime));
+            Assert.True(spaceReport.HasRuntimeFault);
+            Assert.True(spaceReport.HasLoss);
+            Assert.Contains(CoopReport.InvalidRuntimeFault, spaceReport.Export());
+            Assert.False(new CoopReport.RuntimeCheck(spaceReport.Rows, spaceReport.HasRuntimeFault, spaceReport.HasHooksFault).Ready);
+        }
+
+        [Fact]
+        public void RecoverDoesNotSubtractRecorderQueueLostFromOversizedEngineDrops()
+        {
+            string engine =
+                "2026-12-23T11:00:00.000||Initialize engine version: 6000.3.0f1\n" +
+                "> Build Id: 36880\n" +
+                new string('x', 2200) + "\n";
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(engine));
+            var capture = CoopReport.Read(new StringReader(Raw(1000, Offer, "[lost] count=3 source=queue")));
+            Assert.True(capture.Recover(stream));
+            Assert.Contains(capture.Rows, r => r.Tag == "[lost]" && r.Get("source") == "queue" && r.Get("count") == "3");
+            Assert.Contains(capture.Rows, r => r.Tag == "[lost]" && r.Get("source") == "engine" && r.Get("count") == "1");
         }
     }
 }

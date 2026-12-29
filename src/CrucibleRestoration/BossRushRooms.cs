@@ -59,20 +59,24 @@ namespace CrucibleRestoration
             if (count <= 0 || count > 16) return -1;
             var roster = InfiniteDungeonAPI.GetPerCharacterData(frame);
             Span<BossRushMember> members = stackalloc BossRushMember[count];
-            int included = 0;
+            members.Clear();
             for (int i = 0; i < count; i++)
             {
                 var character = active.GetCharacterRef(i);
                 if (!character.IsValid) return -1;
                 int slot = FindCharacterSlot(roster, character);
-                if (slot < 0) continue;
+                // Missing progress is unknown. A known non-participant still
+                // occupies a slot in the active roster but casts no floor vote.
+                if (slot < 0) return -1;
                 var progress = roster[slot];
                 if (!progress.IsInActiveRun) continue;
                 var heroEntity = RuntimeCharacterDataAPI.GetCharacterHero(frame, character);
-                bool alive = TryReadHero(frame, heroEntity, character, out var hero) && hero.Alive;
-                members[included++] = new BossRushMember(true, alive, progress.CompletedFloors);
+                var life = !TryReadHero(frame, heroEntity, character, out var hero)
+                    ? BossRushMemberLifeState.Unknown
+                    : hero.Alive ? BossRushMemberLifeState.Alive : BossRushMemberLifeState.Dead;
+                members[i] = new BossRushMember(true, life == BossRushMemberLifeState.Alive, progress.CompletedFloors, life);
             }
-            return BossRushRoomPolicy.CurrentFloor(members[..included]);
+            return BossRushRoomPolicy.CurrentFloor(members, frame.ActivePlayerCount);
         }
 
         private static void MaintainBossRushRoom(Frame frame)
@@ -90,8 +94,19 @@ namespace CrucibleRestoration
 
         private static long SelectBossRoom(Frame frame, int index)
         {
+            long selected = ResolveBossRoom(frame, index, out var bucket, out ulong mask);
+            if (selected != 0) StreamingPayloadBridge.SelectDirectorNugget(frame, bucket, selected, mask);
+            return selected;
+        }
+
+        // Read-only. SetFloor must not reset kill counters for a room that
+        // the streaming selector cannot identify in the same rollback frame.
+        private static long ResolveBossRoom(Frame frame, int index, out RuntimeStreamingNode bossBucket, out ulong mask)
+        {
+            bossBucket = null;
+            mask = 0;
             var playlist = InfiniteDungeonAPI.GetRuntimePlaylist(frame);
-            if (index <= 0 || index >= playlist.Count) return 0;
+            if (playlist == null || index <= 0 || index >= playlist.Count) return 0;
             var entry = playlist[index];
             if (entry == null || !BossRushPolicy.ValidDestination(index, entry.FloorData.Id.Value,
                     entry.Chunk.Id.Value, entry.SpawnPoint.Id.Value)) return 0;
@@ -106,7 +121,6 @@ namespace CrucibleRestoration
             int count = nuggets.Count;
             if (count < 1 || count > 64) return 0;
             Span<RoomNugget> candidates = stackalloc RoomNugget[count];
-            RuntimeStreamingNode bossBucket = null;
             for (int i = 0; i < count; i++)
             {
                 var nugget = nuggets[i];
@@ -118,9 +132,8 @@ namespace CrucibleRestoration
 
             long selected = BossRushRoomPolicy.SelectBossNugget(index, entry.Chunk.Id.Value, candidates);
             if (selected == 0 || bossBucket?.Parent?.Id.Value != BossRushPolicy.BossChunk ||
-                !StreamingPayloadBridge.TryGetContentMask(frame, bossBucket.Id, (AssetGuid)selected, out ulong mask) ||
+                !StreamingPayloadBridge.TryGetContentMask(frame, bossBucket.Id, (AssetGuid)selected, out mask) ||
                 mask == 0) return 0;
-            StreamingPayloadBridge.SelectDirectorNugget(frame, bossBucket, selected, mask);
             return selected;
         }
 
@@ -153,11 +166,8 @@ namespace CrucibleRestoration
 
                     int index = CurrentBossRoom(__0);
                     if (BossRushPolicy.BossNugget(index) == 0) return;
-                    var playlist = InfiniteDungeonAPI.GetRuntimePlaylist(__0);
-                    if (index >= playlist.Count) return;
-                    var entry = playlist[index];
-                    if (entry == null || !BossRushPolicy.ValidDestination(index, entry.FloorData.Id.Value,
-                            entry.Chunk.Id.Value, entry.SpawnPoint.Id.Value)) return;
+                    if (ResolveBossRoom(__0, index, out var bossBucket, out _) == 0) return;
+                    if (!IsBossBucketReadyForRebind(__0, bossBucket, index)) return;
                     InfiniteDungeonFloorEnemiesKilledClearConditionAPI.SetFloor(__0, index, __instance);
                     InfiniteDungeonFloorEnemiesKilledClearConditionAPI.ResolveCurrentFloorIntegrationId(__0, __instance);
                     _logBuffer?.EnqueueInfo($"[boss-rebind] frame={__0.Number} index={index} prior={state.ChunkIntegrationId} actual={actual}");
@@ -165,6 +175,26 @@ namespace CrucibleRestoration
                 }
             }
             catch (Exception ex) { ReportRoomError("clear", ex); }
+        }
+
+        private static bool IsBossBucketReadyForRebind(Frame frame, RuntimeStreamingNode bossBucket, int index)
+        {
+            if (bossBucket == null || bossBucket.Kind != StreamingNodeKind.Bucket ||
+                bossBucket.Parent?.Id.Value != BossRushPolicy.BossChunk) return false;
+            try
+            {
+                if (!StreamingPayloadBridge.TryReadNodeState(frame, bossBucket, out var snapshot)) return false;
+                return BossRushRoomPolicy.IsBucketReadyForRebind(
+                    index,
+                    snapshot.IntegratedNuggetGuid,
+                    snapshot.IsActiveAndStable,
+                    snapshot.IsBusy);
+            }
+            catch (Exception ex)
+            {
+                ReportRoomError("rebind-node-state", ex);
+                return false;
+            }
         }
 
         // The local counter throttles diagnostics only. Every simulation callback

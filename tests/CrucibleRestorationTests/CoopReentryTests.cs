@@ -110,6 +110,30 @@ namespace CrucibleRestorationTests
         }
 
         [Fact]
+        public void BossRushLandingRequiresStableMatchingIntegratedNugget()
+        {
+            for (int floor = 1; floor < BossRushPolicy.LastRoom; floor++)
+            {
+                long expected = BossRushPolicy.BossNugget(floor);
+                long other = BossRushPolicy.BossNugget(floor == 5 ? 4 : 5);
+                Assert.Equal(ReentryDecision.Return, CoopReentryPolicy.CheckBossRushLanding(
+                    changingFloor: false, chunkIntegrated: true, floor, expected, bucketActiveAndStable: true, bucketBusy: false));
+                Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.CheckBossRushLanding(
+                    changingFloor: true, chunkIntegrated: true, floor, expected, bucketActiveAndStable: true, bucketBusy: false));
+                Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.CheckBossRushLanding(
+                    changingFloor: false, chunkIntegrated: false, floor, expected, bucketActiveAndStable: true, bucketBusy: false));
+                Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.CheckBossRushLanding(
+                    changingFloor: false, chunkIntegrated: true, floor, other, bucketActiveAndStable: true, bucketBusy: false));
+                Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.CheckBossRushLanding(
+                    changingFloor: false, chunkIntegrated: true, floor, expected, bucketActiveAndStable: false, bucketBusy: false));
+                Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.CheckBossRushLanding(
+                    changingFloor: false, chunkIntegrated: true, floor, expected, bucketActiveAndStable: true, bucketBusy: true));
+            }
+            Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.CheckBossRushLanding(
+                false, true, BossRushPolicy.LastRoom, BossRushPolicy.BossNugget(5), true, false));
+        }
+
+        [Fact]
         public void SameTickInputsSerializeInEitherOrderAndAllowLootingAfterClear()
         {
             // Return first. The next floor may start immediately after landing.

@@ -1,10 +1,10 @@
 # *Spoken & Unspoken* Story Entrance & Subtitles
 
-Applies to **No Rest for the Wicked Open Beta (Build 27653031)** and **Crucible Restoration 1.1.0** (formerly `EchoTrialRestoration`).
+Applies to **No Rest for the Wicked Open Beta (Build 27653031)** and **Crucible Restoration 2.0.0** (formerly `EchoTrialRestoration`).
 
 Starting with **1.0.0**, `CrucibleRestoration` removes all `MelonPreferences.cfg` entries: the *Spoken & Unspoken* story entrance, the 7 Elsa marketplace lines, the 135 Crucible & cutscene subtitles, shared-realm co-op, Trial 1, Trial 2 (Boss Rush), and legacy in-realm pool entry are all built in and active automatically. Fresh installs write no `[CrucibleRestoration]` or `[EchoTrialRestoration]` section, and stale entries from older configs are completely ignored.
 
-> **Upgrade note**: When upgrading from `EchoTrialRestoration`, delete old `Mods\EchoTrialRestoration.dll` before installing `Mods\CrucibleRestoration.dll` to avoid double-loading conflicts.
+> **Upgrading to 2.0.0** — Close the game. Move `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`, then replace `Mods/CrucibleRestoration.dll`. The standalone Darak plugin prevents the built-in encounter from loading.
 
 In co-op, compare the `Build:` line in each player’s startup log. After entering a shared realm, verify `[coop] parity=` and `story=1` in the MelonLoader log.
 
@@ -22,7 +22,7 @@ In co-op, compare the `Build:` line in each player’s startup log. After enteri
 
 Open Beta hides and clears the `LocalizedMessage` entries for Elsa's 4 initial marketplace lines and 3 repeat lines. Three still retain native voice events in `Packages/Voice.pck`, while the other four are stripped Open Beta slots.
 
-Version `1.1.0` enables an optional client-side prefix on `TimelineActionView.OnStartView`. It uses existing game audio and leaves game files and the Quantum simulation unchanged. If setup fails, the mod logs a warning and keeps the core hooks active.
+Version `2.0.0` enables an optional client-side prefix on `TimelineActionView.OnStartView`. It uses existing game audio and leaves game files and the Quantum simulation unchanged. If setup fails, the mod logs a warning and keeps the core hooks active.
 
 - **3 native-voice lines**: `EndGame_Line4` (Event `3682985441`), `Retalk_Line2` (Event `3659293234`), and `Retalk_Line3` (Event `3250213289`) restore official multilingual subtitles and unhide the lines while keeping native `Voice.pck` recordings.
 - **4 restored slots**: `EndGame_Line1`–`Line3` and `Retalk_Line1` restore official multilingual subtitles and route `LocalizedMessage.AudioEvent` to preserved Elsa voice events in `Voice.pck` (`3167023188`, `2239352428`, `3961206956`, `568164079`).
@@ -30,7 +30,7 @@ Version `1.1.0` enables an optional client-side prefix on `TimelineActionView.On
 
 ## Crucible & cutscene subtitles (135 lines)
 
-Version `1.1.0` enables an optional prefix on `SubtitleAnimator.OnStartPlayback`. If setup fails, the mod logs a warning and keeps the core hooks active.
+Version `2.0.0` enables an optional prefix on `SubtitleAnimator.OnStartPlayback`. If setup fails, the mod logs a warning and keeps the core hooks active.
 
 - **Coverage**: embeds `src/CrucibleRestoration/Resources/crucible_subtitles.json` to restore **135** stripped `HiddenInThisBuild = true` lines (114 Elsa, 15 Roan, 6 Seneschal) covering the door/opening, statue reveal, shop & first death, Trial 1, defeating Echo Knight, overheard/group talks, and cutscenes. Zero overlap with the 7 marketplace lines above.
 - **12 languages**: preserves official `en`, `fr`, `it`, `de`, `es`, `pt_br`, `zh_tw`, `zh_cn`, `ko`, `ru`, `ja`, and `pl` (`tr` empty → native English fallback). Existing non-empty fields on original objects take priority (`MergeLocale`).

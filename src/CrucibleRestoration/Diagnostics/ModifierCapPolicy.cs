@@ -21,7 +21,210 @@ namespace CrucibleRestoration.Diagnostics
 
         internal const int ClassComponentNativeSize = 752;
         internal const int ClassComponentTraitsOffset = 688;
-        internal const int ClassTraitSlotCount = 8;
+        internal const int ClassComponentTraitsBufferSize = 48;
+        internal const int ClassComponentAttributeOffset = 736;
+        internal const int ClassTraitSlotCount = 6;
+
+        internal delegate bool ProtectMemoryFunc(uint newProtect, out uint oldProtect);
+
+        internal static bool IsClassTraitLayoutValid(
+            int classSize,
+            int traitsOffset,
+            int traitsBufferSize,
+            int attributeOffset,
+            int traitElementSize = 8)
+        {
+            if (classSize != ClassComponentNativeSize) return false;
+            if (traitsOffset != ClassComponentTraitsOffset) return false;
+            if (traitsBufferSize != ClassComponentTraitsBufferSize) return false;
+            if (attributeOffset != ClassComponentAttributeOffset) return false;
+            if (traitElementSize <= 0 || traitsBufferSize != ClassTraitSlotCount * traitElementSize) return false;
+            return traitsOffset >= 0 &&
+                   traitsOffset + traitsBufferSize <= attributeOffset &&
+                   attributeOffset < classSize;
+        }
+
+        internal static bool TryReadClassTraitGuid(ReadOnlySpan<byte> classBytes, int slot, out long guid)
+        {
+            guid = 0;
+            if ((uint)slot >= ClassTraitSlotCount) return false;
+            int offset = ClassComponentTraitsOffset + slot * sizeof(long);
+            if (offset + sizeof(long) > ClassComponentAttributeOffset ||
+                offset + sizeof(long) > classBytes.Length)
+                return false;
+            guid = BinaryPrimitives.ReadInt64LittleEndian(classBytes.Slice(offset, sizeof(long)));
+            return true;
+        }
+
+        /// <summary>
+        /// Tracks native immediate ownership, original page protection, and
+        /// pending cache-flush / protection-restore obligations so a failed
+        /// rollback never forgets the original protection or clears ownership
+        /// before bytes, instruction cache flush, and page protection are all
+        /// confirmed restored.
+        /// </summary>
+        internal sealed class PatchOwnershipState
+        {
+            private const uint DefaultRwxProtect = 0x40;
+
+            internal bool HasOwnership { get; private set; }
+            internal int OwnedValue { get; private set; }
+            internal bool HasOriginalProtect { get; private set; }
+            internal uint OriginalProtect { get; private set; }
+            internal bool FlushPending { get; private set; }
+            internal bool ProtectRestorePending { get; private set; }
+
+            internal bool HasPendingObligation =>
+                HasOwnership || FlushPending || ProtectRestorePending;
+
+            internal void Clear()
+            {
+                HasOwnership = false;
+                OwnedValue = 0;
+                HasOriginalProtect = false;
+                OriginalProtect = 0;
+                FlushPending = false;
+                ProtectRestorePending = false;
+            }
+
+            internal int ApplyVerifiedCap(
+                int target,
+                Func<int> read,
+                ProtectMemoryFunc protect,
+                Action<int> writeInt32,
+                Func<bool> flush,
+                uint writeProtect = DefaultRwxProtect)
+            {
+                if (HasPendingObligation)
+                    throw new InvalidOperationException("previous modifier limit restoration pending");
+                if (target <= VanillaCap || target > MaxSafeCap || read() != VanillaCap)
+                    throw new InvalidOperationException("unexpected modifier limit");
+
+                bool confirmed = false;
+                try
+                {
+                    bool wrote = WriteProtected(target, target, protect, writeInt32, flush, writeProtect);
+                    confirmed = wrote && !FlushPending && !ProtectRestorePending && read() == target;
+                }
+                finally
+                {
+                    if (!confirmed && !TryRestore(read, protect, writeInt32, flush, writeProtect))
+                        throw new InvalidOperationException("modifier limit rollback not confirmed");
+                }
+
+                if (confirmed)
+                    return target;
+
+                Clear();
+                return VanillaCap;
+            }
+
+            internal bool TryRestore(
+                Func<int> read,
+                ProtectMemoryFunc protect,
+                Action<int> writeInt32,
+                Func<bool> flush,
+                uint writeProtect = DefaultRwxProtect)
+            {
+                int current = read();
+
+                if (current == VanillaCap)
+                {
+                    bool flushed = !FlushPending || SafeCall(flush);
+                    if (flushed)
+                        FlushPending = false;
+
+                    bool protectionRestored = !ProtectRestorePending || TryRestoreProtection(protect);
+
+                    if (!flushed || !protectionRestored || read() != VanillaCap || FlushPending || ProtectRestorePending)
+                        return false;
+
+                    Clear();
+                    return true;
+                }
+
+                // Do not overwrite a foreign immediate change. Still attempt to
+                // restore our original page protection if we left the page writable.
+                if (!HasOwnership || current != OwnedValue)
+                {
+                    if (ProtectRestorePending)
+                        TryRestoreProtection(protect);
+                    return false;
+                }
+
+                bool wrote = WriteProtected(OwnedValue, VanillaCap, protect, writeInt32, flush, writeProtect);
+                if (!wrote || FlushPending || ProtectRestorePending)
+                    return false;
+
+                if (read() != VanillaCap)
+                    return false;
+
+                Clear();
+                return true;
+            }
+
+            private bool WriteProtected(
+                int ownershipTarget,
+                int value,
+                ProtectMemoryFunc protect,
+                Action<int> writeInt32,
+                Func<bool> flush,
+                uint writeProtect)
+            {
+                if (!protect(writeProtect, out uint observedOldProtect))
+                    return false;
+
+                HasOwnership = true;
+                OwnedValue = ownershipTarget;
+                // Never replace a saved non-RWX original protection with RWX on retry/rollback.
+                if (!HasOriginalProtect || (!ProtectRestorePending && observedOldProtect != writeProtect))
+                {
+                    OriginalProtect = observedOldProtect;
+                    HasOriginalProtect = true;
+                }
+                ProtectRestorePending = true;
+
+                bool flushOk = false;
+                try
+                {
+                    FlushPending = true;
+                    writeInt32(value);
+                    flushOk = SafeCall(flush);
+                    if (flushOk)
+                        FlushPending = false;
+                }
+                finally
+                {
+                    TryRestoreProtection(protect);
+                }
+
+                return flushOk && !ProtectRestorePending;
+            }
+
+            private bool TryRestoreProtection(ProtectMemoryFunc protect)
+            {
+                if (!ProtectRestorePending || !HasOriginalProtect)
+                    return !ProtectRestorePending;
+                bool restored;
+                try
+                {
+                    restored = protect(OriginalProtect, out _);
+                }
+                catch
+                {
+                    return false;
+                }
+                if (restored)
+                    ProtectRestorePending = false;
+                return restored;
+            }
+
+            private static bool SafeCall(Func<bool> action)
+            {
+                try { return action(); }
+                catch { return false; }
+            }
+        }
 
         internal static int NormalizeCap(int cap)
         {

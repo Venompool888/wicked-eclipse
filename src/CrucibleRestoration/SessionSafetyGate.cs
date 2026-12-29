@@ -11,19 +11,45 @@ namespace CrucibleRestoration
     {
         internal static void RefreshViewSessionFromMainThread(SessionLifecycleTracker tracker, DiagnosticLogBuffer logBuffer)
         {
-            if (tracker.InRealm) return;
             try
             {
                 Session session = ViewFrame.ActiveNoAssertMaybeNull?.GetQtnSession();
                 if (session?.Definition == null) return;
+                long sessionId = session.Pointer.ToInt64();
                 SessionType type = session.Definition.Type;
-                long epoch = tracker.EnterRealm();
-                logBuffer?.EnqueueInfo($"[session] Entered realm epoch={epoch} sessionType={type} " +
-                    $"isOffline={session.IsOffline} isOnline={session.IsOnline} capacity={session.PlayerCountCapacity}");
+                if (!tracker.InRealm)
+                {
+                    long epoch = tracker.EnterRealm(sessionId);
+                    long activeGameId = 0;
+                    try
+                    {
+                        var game = ViewFrame.ActiveNoAssertMaybeNull?.GetQtnVerified()?.Game;
+                        if (game != null) activeGameId = game.Pointer.ToInt64();
+                    }
+                    catch { }
+                    BossRushAudio.InvalidateSession(activeGameId);
+                    logBuffer?.EnqueueInfo($"[session] Entered realm epoch={epoch} sessionType={type} " +
+                        $"isOffline={session.IsOffline} isOnline={session.IsOnline} capacity={session.PlayerCountCapacity}");
+                    return;
+                }
+                if (tracker.TryDetectSessionReplacement(sessionId))
+                {
+                    long activeGameId = 0;
+                    try
+                    {
+                        var game = ViewFrame.ActiveNoAssertMaybeNull?.GetQtnVerified()?.Game;
+                        if (game != null) activeGameId = game.Pointer.ToInt64();
+                    }
+                    catch { }
+                    BossRushAudio.InvalidateSession(activeGameId);
+                    EchoTrialHooks.ResetForSessionReplacement(activeGameId);
+                    logBuffer?.EnqueueInfo($"[session] Replaced realm epoch={tracker.SessionEpoch} sessionType={type} " +
+                        $"isOffline={session.IsOffline} isOnline={session.IsOnline} capacity={session.PlayerCountCapacity}");
+                }
             }
             catch
             {
-                // Retry on the next view update. Only a real menu transition restores assets.
+                // Retry on the next view update. Transient view loss must never clear active protection.
             }
         }
 
@@ -86,22 +112,29 @@ namespace CrucibleRestoration
                 return new PolicyDecision(null, rejectReason);
             var decision = EchoTrialPolicy.EvaluateGameplayOverrides(snapshot, config);
 
-            if (tracker != null && frame.IsVerified &&
+            bool needsParity = decision.IsCoop || (!offline && !instanced && !matchmaking && config != null);
+            bool parityOk = true;
+            if (tracker != null && frame.IsVerified && needsParity && logBuffer != null)
+            {
+                string darak = DarakDualBoss.BattleAssets.CoopStatus(frame);
+                var parity = CoopConfigParity.ComputeRuntime(decision.Config ?? config, tracker.Runtime, darak);
+                if (!tracker.IsCoopParityLogged(parity.Hash))
+                {
+                    parityOk = logBuffer.TryEnqueueInfo(parity.FormatLogLine()) &&
+                        tracker.TryMarkCoopParityLogged(parity.Hash);
+                    if (parityOk && tracker.Runtime?.Ready != true)
+                        logBuffer.TryEnqueueWarning("[coop] Trial setup incomplete. Check [coop-runtime] on both peers before playing.");
+                }
+            }
+
+            if (tracker != null && frame.IsVerified && parityOk &&
                 tracker.TryMarkFrameDiagnosticsLogged(active, connected, decision.Reason))
             {
-                if (decision.IsCoop || (!offline && !instanced && !matchmaking && config != null))
-                {
-                    var parity = CoopConfigParity.ComputeRuntime(decision.Config ?? config, tracker.Runtime);
-                    if (tracker.TryMarkCoopParityLogged(parity.Hash))
-                    {
-                        logBuffer?.EnqueueInfo(parity.FormatLogLine());
-                        if (tracker.Runtime?.Ready != true)
-                            logBuffer?.EnqueueWarning("[coop] Trial setup incomplete. Check [coop-runtime] on both peers before playing.");
-                    }
-                }
                 logBuffer?.EnqueueInfo($"[session-frame] epoch={tracker.SessionEpoch} frame={frame.Number} " +
                     $"isOffline={offline} activePlayers={active} connectedPlayers={connected} " +
                     $"isInstanced={instanced} isMatchmaking={matchmaking} allowed={decision.Allowed} reason={decision.Reason}");
+                if (decision.IsCoop && DarakDualBoss.BattleAssets.CoopStatus(frame) == "unavailable")
+                    logBuffer?.TryEnqueueWarning("[coop] Darak shared assets unavailable. Check [Darak] on every peer before fighting.");
                 if (decision.IsCoop)
                     logBuffer?.EnqueueInfo($"[coop] Native payment and generation. bossRush={decision.Config.UnlockTrial2} " +
                         $"foodHealNoTraceHeal={decision.Config.RestoreFoodHealingAndDisableTraceHeal} " +

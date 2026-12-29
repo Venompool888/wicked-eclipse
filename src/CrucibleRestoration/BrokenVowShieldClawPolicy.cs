@@ -12,7 +12,7 @@ namespace CrucibleRestoration
         internal const int MaxSeedAttempts = 3;
 
         internal enum RigMode { Inactive, Timeline, Held }
-        internal enum IdleRepair { None, Seed, StartAndSeed }
+        internal enum IdleRepair { None, Seed, StartAndSeed, StartOnly }
         internal enum UpdateDecision { Skip, Update, Restore, Release }
 
         internal static UpdateDecision CheckView(bool frameValid, bool entityValid, bool matches, bool dead)
@@ -100,9 +100,11 @@ namespace CrucibleRestoration
         internal static IdleRepair Repair(RigMode mode, bool needsSeed, int queued, bool onlyIdle,
             bool otherCurrentOrTransition, int seedAttempts)
         {
-            if (mode != RigMode.Held || otherCurrentOrTransition || seedAttempts >= MaxSeedAttempts) return IdleRepair.None;
-            if (queued == 0) return IdleRepair.StartAndSeed;
-            return needsSeed && AnchorToSocket(mode, queued, onlyIdle, otherCurrentOrTransition) ? IdleRepair.Seed : IdleRepair.None;
+            if (mode != RigMode.Held || otherCurrentOrTransition) return IdleRepair.None;
+            bool canSeed = seedAttempts < MaxSeedAttempts;
+            if (queued == 0) return canSeed ? IdleRepair.StartAndSeed : IdleRepair.StartOnly;
+            return canSeed && needsSeed && AnchorToSocket(mode, queued, onlyIdle, otherCurrentOrTransition)
+                ? IdleRepair.Seed : IdleRepair.None;
         }
 
         // One override per animator. A thrown getter/setter must leave the original

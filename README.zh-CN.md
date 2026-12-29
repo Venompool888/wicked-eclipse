@@ -2,7 +2,7 @@
 
 [English](README.md) · [快速安装](INSTALL-QUICK.zh-CN.md) · [下载（Releases）](https://github.com/Venompool888/wicked-eclipse/releases) · [更新日志](CHANGELOG.md) · [Wicked Unbound（正式版 Build 22928553）](https://github.com/Venompool888/wicked-unbound)
 
-《No Rest for the Wicked》（恶意不息）限时 **Open Beta（Build 27653031）** 的非官方 MelonLoader Mod：完整复原《出言者与不言者》剧情入口、142 条 12 语种官方字幕与配音、第一试炼（回声试炼）、第二试炼（Boss Rush）、共享世界联机与死亡回声/增益回收——全部内置固化为**零配置单文件 DLL**。
+**Crucible Restoration v2.0.0** 为《恶意不息》限时 Open Beta 恢复了《出言者与不言者》剧情入口、回声试炼和联机死亡回收。新版重排了 Boss Rush 七连战，并将达拉克第二形态改为双首领战。单机和共享国度使用同一份 DLL，安装后无需改配置。
 
 > **项目基线**为 **Steam Open Beta（Build 27653031，x64，Unity `6000.3.x`）**，加载器为 **MelonLoader `0.7.x`**。
 > 该 Open Beta 为限时测试版本（预计于 **1 月 11 日**后关闭）。若你游玩的是 Steam 正式公测版（**Build 22928553**），请前往 [Wicked Unbound](https://github.com/Venompool888/wicked-unbound)。
@@ -10,9 +10,9 @@
 ## 目录
 
 1. [下载与快速安装](#下载与快速安装)
-2. [Crucible Restoration v1.1.0 复原内容](#crucible-restoration-v110-复原内容)
+2. [Crucible Restoration v2.0.0 复原内容](#crucible-restoration-v200-复原内容)
 3. [零配置设计](#零配置设计)
-4. [从旧版 EchoTrialRestoration 升级](#从旧版-echotrialrestoration-升级)
+4. [升级到 v2.0.0](#升级到-v200)
 5. [联机说明](#联机说明)
 6. [从源码构建](#从源码构建)
 7. [文档目录](#文档目录)
@@ -24,10 +24,10 @@
 
 1. 请确保 Open Beta 游戏目录与存档已与正式版隔离，并做好备份。
 2. 在 Open Beta 目录安装 **MelonLoader `0.7.x`**，启动一次游戏以生成 `Il2CppAssemblies`。
-3. 退出游戏，删除旧版 `Mods\EchoTrialRestoration.dll`（如存在），将 `CrucibleRestoration.dll` 放入 `Mods\`。
+3. 退出游戏。如有旧版 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll`，请将它们移出 `Mods/`。将新版 `CrucibleRestoration.dll` 放入 `Mods/`，已有同名文件时直接替换。
 4. 启动游戏即可游玩，无需修改任何配置文件。
 
-## Crucible Restoration v1.1.0 复原内容
+## Crucible Restoration v2.0.0 复原内容
 
 - **《出言者与不言者》剧情入口与前厅连通**（[详述](docs/spoken-and-unspoken.md)）
   - 在前置任务 `All Roads Lead` 被剔除的情况下，完整衔接艾尔莎市场初遇、守卫蒙塔因放行、石匠铺外门及室内地下裂缝通往试炼前厅的路线。
@@ -43,9 +43,14 @@
   - 离线模式补齐 4 档供品商店库存（数量 5；共享世界关闭以遵循原生付费规则）。
   - 离线第一试炼普通敌人与首领最大生命及伤害默认缩放为 **75%**。
 - **第二试炼（Boss Rush）**（[详述](docs/boss-rush.md)）
-  - 解锁固定 7 连战路线（**沃里克 → 堕落外壳 → 达拉克 → 瘟疫达拉克 → 裂生双子 → 回声骑士 → 背誓人与壁垒**）及奖励房（第三、第四试炼保持锁定）。
-  - 修正沃里克二阶段大跳落点。堕落外壳显示正确名称和单条首领血条。第二试炼的敌人不再掉落回声，场景可破坏物仍可掉落。
-  - 同等条件下，背誓人本体的生命、伤害和抗性属性为**步战回声骑士的 125%**。每次命中的实际伤害仍受招式倍率和减伤影响。壁垒保留独立数值，脱手后显示第二条血条，双方均被击败后才能进入奖励房。
+  - **沃里克 → 分裂双子 → 黑沟渠达拉克 → 失落女猎手 → 看守人与凶牙 → 回声骑士 → 背誓人与壁垒 → 奖励房**。第三、第四试炼保持锁定。
+  - 前五战调用游戏内对应的剧情战音乐。回声骑士和背誓人保留原有试炼音乐。
+  - 第五战需击败看守人和凶牙，顺序不限。两者的生命值分别增至原来的 2.75 倍和 2.25 倍，仅在 Boss Rush 生效。
+  - 同等条件下，背誓人本体的生命、伤害和抗性属性为**步战回声骑士的 80%**。壁垒脱手后显示独立血条和韧性条。**击杀背誓人即可进入奖励房**，即使壁垒尚未脱手。若先击杀壁垒，背誓人会继续作战。
+  - 第二试炼的敌人不掉落回声，场景可破坏物仍可掉落。
+- **达拉克第二形态双首领**（[战斗说明](docs/darak-dual-boss.md)）
+  - 第三战和大世界中相应的黑沟渠、瘟疫达拉克战进入第二阶段时，残躯被抛出，落地后可单独锁定。本体和残躯各有一条血，**两者都倒下才算胜利**。
+  - 单机与联机均内置 Unbound 玩法。下半身有 19 种招式，上半身有 9 种战术，两者会配合夹击。弹反一方也可能让另一方陷入硬直。
 - **共享世界联机与死亡回声回收**（[详述](docs/echo-recovery.md)）
   - Boss Rush 同场队友倒地时可救援，清场后可以一起返回起点。
   - 队友存活时支持多次经水池重进试炼。
@@ -64,18 +69,16 @@
 - 所有设置均已内置，玩家无需手动调参。
 - 后台本地诊断录档（`CoopDiagnostics` / `DiagnosticLogging`）在发布版中默认关闭；常规标签（`[boss-room]`、`[boss-level]`、`[boss-leap]`、`[boss-hud]`、`[coop]`）仍正常输出到 MelonLoader 日志。
 
-## 从旧版 EchoTrialRestoration 升级
+## 升级到 v2.0.0
 
-升级到 `CrucibleRestoration v1.1.0` 前，请检查是否还保留着旧版 `EchoTrialRestoration.dll`。
+退出游戏，将旧的 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll`（如有）移出 `Mods/`，替换同名的 `CrucibleRestoration.dll`。旧配置文件可以保留。
 
-1. 关闭游戏。
-2. **务必删除旧的 `Mods\EchoTrialRestoration.dll`**，避免双份加载冲突。
-3. 将 `CrucibleRestoration.dll` 放入 `Mods\`。
-4. 旧版 `MelonPreferences.cfg` 中的 `[EchoTrialRestoration]` 残留条目会被自动忽略，留着或手动删掉均可。
+如果仍在加载独立版达拉克，内置双首领模块会跳过。重启后请在 `MelonLoader/Latest.log` 中查看 `[Darak] Built-in` 行，确认包含 `UseUnbound=True`。
 
 ## 联机说明
 
 - 所有玩家必须安装**相同版本的 `CrucibleRestoration.dll`**，先核对启动日志中的 `Build:`，进入共享世界后再核对 `[coop] parity=`。若不一致，可查看 `[coop-runtime]` 中的实际修饰器上限和初始化状态。
+- 在同一行核对 `darak=blind-v3/` 后的四个数字。如果各端数字不一致，或队员到齐后仍显示 `darak=unavailable`，入池前请检查是否还在加载独立版达拉克，并查看 `[Darak]` 的报错。
 - 匹配模式与独立副本不会启用本模组规则。
 - 共享世界的第一试炼沿用原生敌人血量和伤害，关闭离线专属的 75% 缩放和供品补货。Boss Rush 末战的调整在单人和联机均生效，保留游戏原有的人数缩放。
 
@@ -104,9 +107,10 @@
 | --- | --- |
 | [快速安装](INSTALL-QUICK.zh-CN.md)（[English](INSTALL-QUICK.md)） | Build ID 核对、MelonLoader 安装、旧版升级警告、备份与回退 |
 | [《出言者与不言者》](docs/spoken-and-unspoken.md) | 剧情路线、市场对白、135 条坩埚与过场字幕、石匠铺流式节点 |
-| [第二试炼 Boss Rush](docs/boss-rush.md) | 7 战房间表、联机验收步骤与日志判读 |
+| [第二试炼 Boss Rush](docs/boss-rush.md) | 七战与奖励房、联机检查、日志判读 |
+| [达拉克第二形态](docs/darak-dual-boss.md) | 双首领战斗机制与联机设置 |
 | [回声回收与敌人强度](docs/echo-recovery.md) | 金色钱袋、坠崖救援、增益恢复、离线与共享世界强度差异 |
-| [更新日志](CHANGELOG.md) | `1.1.0` 发布摘要 |
+| [更新日志](CHANGELOG.md) | `2.0.0` 发布摘要 |
 
 ## 许可与免责声明
 

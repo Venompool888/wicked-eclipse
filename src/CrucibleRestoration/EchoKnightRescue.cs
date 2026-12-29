@@ -53,7 +53,7 @@ namespace CrucibleRestoration
         }
 
         private static bool TryReadRescueParticipant(Frame frame, EntityRef hero, RuntimeCharacterReference character,
-            long source, out HeroState state, out int floor, int requiredFloor = 0)
+            long source, out HeroState state, out int floor, int requiredFloor = 0, bool allowTeleporting = false)
         {
             state = default;
             floor = 0;
@@ -63,7 +63,7 @@ namespace CrucibleRestoration
             var roster = InfiniteDungeonAPI.GetPerCharacterData(frame);
             int slot = FindCharacterSlot(roster, character);
             if (slot < 0 || !roster[slot].IsInActiveRun || !TryReadHero(frame, hero, character, out state) ||
-                TeleportAPI.IsTeleportingOrAboutToTeleport(frame, state.Player)) return false;
+                (!allowTeleporting && TeleportAPI.IsTeleportingOrAboutToTeleport(frame, state.Player))) return false;
 
             // A battle membership bit alone must not count a peer who has left the room.
             floor = InfiniteDungeonAPI.GetFloorIndexForPosition(frame, character, state.Position, out bool entrance);
@@ -96,8 +96,10 @@ namespace CrucibleRestoration
                 long source = SharedRescuePlaylist(__0);
                 if (source == 0) return;
                 var hero = RuntimeCharacterDataAPI.GetCharacterHero(__0, __1);
+                if (_activeFallDeath.IsFailedFall(__0.Pointer, hero.Raw)) return;
+                bool relocated = _activeFallDeath.IsRelocatedFall(__0.Pointer, hero.Raw);
                 if (!TryGetRescueRoster(__0, hero, source, out var fighters) ||
-                    !TryReadRescueParticipant(__0, hero, __1, source, out _, out int floor) ||
+                    !TryReadRescueParticipant(__0, hero, __1, source, out _, out int floor, allowTeleporting: relocated) ||
                     !HasRescuingPeer(__0, __1, fighters, source, floor)) return;
                 __result = false;
                 if (__0.IsVerified)

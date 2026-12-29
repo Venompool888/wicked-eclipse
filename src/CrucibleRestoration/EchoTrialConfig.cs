@@ -48,6 +48,7 @@ namespace CrucibleRestoration
         // Hooks live for the process. A multiplayer launch can switch realms
         // without restarting, so local logging cannot select a simulation hook.
         internal bool HookModifierAdds => CoopDiagnostics && !AllowMultiplayer;
+        internal bool HookPoolDive => DisableContentInstancing && (UnlockTrial1 || UnlockTrial2);
         internal bool HookBossRushCoop => AllowMultiplayer && BossRushPolicy.Enabled(this);
         // Both co-op packages take the same callbacks even with older preferences.
         // One launch can also visit a true offline world before returning online.

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Quick install](INSTALL-QUICK.md) · [Downloads (Releases)](https://github.com/Venompool888/wicked-eclipse/releases) · [Changelog](CHANGELOG.md) · [Wicked Unbound (Retail Build 22928553)](https://github.com/Venompool888/wicked-unbound)
 
-Unofficial MelonLoader mod restoring the **Crucible** experience in the limited-time **No Rest for the Wicked Open Beta (Build 27653031)**: the *Spoken & Unspoken* story entrance, 142 restored 12-language subtitles with voice, Trial 1 (Echo Trial), Trial 2 (Boss Rush), shared-realm co-op, and Echo/boon recovery — all packaged in a single zero-config DLL.
+**Crucible Restoration v2.0.0** brings the Echo Trial, a seven-fight Boss Rush and Darak’s two-part second phase to the limited-time *No Rest for the Wicked* Open Beta. It restores the *Spoken & Unspoken* entrance quest, dialogue and co-op recovery. One MelonLoader DLL covers solo play and shared realms.
 
 > The **project baseline** is **No Rest for the Wicked Open Beta (Steam Build 27653031, x64, Unity `6000.3.x`)** with **MelonLoader `0.7.x`**.
 > The Open Beta is a limited-time test window (scheduled to close after **January 11**). For the retail Steam public build (**Build 22928553**), see [Wicked Unbound](https://github.com/Venompool888/wicked-unbound).
@@ -10,9 +10,9 @@ Unofficial MelonLoader mod restoring the **Crucible** experience in the limited-
 ## Contents
 
 1. [Download & quick install](#download--quick-install)
-2. [What Crucible Restoration v1.1.0 restores](#what-crucible-restoration-v110-restores)
+2. [What Crucible Restoration v2.0.0 restores](#what-crucible-restoration-v200-restores)
 3. [Zero-config design](#zero-config-design)
-4. [Upgrading from EchoTrialRestoration](#upgrading-from-echotrialrestoration)
+4. [Upgrading to v2.0.0](#upgrading-to-v200)
 5. [Multiplayer](#multiplayer)
 6. [Building from source](#building-from-source)
 7. [Documentation](#documentation)
@@ -24,10 +24,10 @@ Download **`CrucibleRestoration.dll`** from **[GitHub Releases](https://github.c
 
 1. Keep your Open Beta game folder and saves isolated from retail.
 2. Install **MelonLoader `0.7.x`** into the Open Beta game directory and launch once so `Il2CppAssemblies` is generated.
-3. Exit the game, delete any old `Mods\EchoTrialRestoration.dll`, and copy `CrucibleRestoration.dll` into `Mods\`.
+3. Exit the game. Move any old `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`. Copy `CrucibleRestoration.dll` into `Mods/`, replacing any previous version.
 4. Launch the game — no configuration edits required.
 
-## What Crucible Restoration v1.1.0 restores
+## What Crucible Restoration v2.0.0 restores
 
 - ***Spoken & Unspoken* story entrance & Atrium restoration** ([guide](docs/spoken-and-unspoken.md))
   - Restores the full story sequence when the stripped `All Roads Lead` prerequisite is absent: Elsa marketplace meeting, guard Montain admission, Orum's Masonry outer door, and the interior floor fissure leading into the Crucible Atrium.
@@ -43,9 +43,14 @@ Download **`CrucibleRestoration.dll`** from **[GitHub Releases](https://github.c
   - Stocks the 4-tier offering vendor offline (quantity 5; disabled in shared realms so native payment rules apply).
   - Scales offline Trial 1 regular enemy and boss max HP & outgoing damage to **75%**.
 - **Trial 2 (Boss Rush)** ([guide](docs/boss-rush.md))
-  - Unlocks the 7-boss sequence (**Warrick → Wallowing Husk → Darak → Plagued Darak → Riven Twins → Echo Knight → Broken Vow & Bulwark**) followed by the reward chest room. (Trial 3 and Trial 4 remain locked.)
-  - Warrick’s scripted leap lands inside the arena. The Wallowing Husk uses its own name and a single boss bar. Enemies no longer drop Crucible Traces in this trial. Breakable objects can still drop them.
-  - Broken Vow’s health, damage and resistance stats are **125% of the Echo Knight’s on-foot values** under the same conditions. Attack multipliers and mitigation still affect damage per hit. Bulwark keeps its own stats and gains a separate health bar when detached. Defeat both to advance.
+  - **Warrick → Riven Twins → Sewer Darak → Lost Huntress → Caretaker & Tusk → Echo Knight → Broken Vow & Bulwark → reward room.** Trials 3 and 4 stay locked.
+  - The first five fights use their in-game story music. Echo Knight and Broken Vow keep their original trial music.
+  - In fight five, defeat both opponents in either order. The Caretaker has 2.75× the usual health and Tusk has 2.25×. These multipliers only apply in Boss Rush.
+  - In the finale, Broken Vow’s health, damage and resistance stats are **80% of the on-foot Echo Knight’s** under the same conditions. Bulwark gets its own bars when detached. **Killing Broken Vow ends the fight**, even before the shield detaches. Killing Bulwark first leaves Broken Vow in play.
+  - Enemies do not drop Crucible Traces in Boss Rush. Breakable objects can still drop them.
+- **Darak’s second phase** ([guide](docs/darak-dual-boss.md))
+  - In fight three and the corresponding sewer and plague encounters outside the Crucible, Darak splits into two targets. The upper half joins the fight on landing. **Defeat both halves** to finish the encounter.
+  - Solo and co-op share the Unbound moveset with 19 actions for the lower body and nine tactics for the upper half. The two can attack together. Parrying one can stagger the other.
 - **Shared-realm co-op & Echo recovery** ([guide](docs/echo-recovery.md))
   - Revive a teammate in the same Boss Rush fight and return to the starting point together after clearing the room.
   - Repeated co-op pool re-entry while a teammate survives inside the trial.
@@ -64,18 +69,16 @@ Starting with **`1.0.0`**, `CrucibleRestoration` has **zero `MelonPreferences.cf
 - All settings are built in. Players do not need to edit any files.
 - Background local diagnostic recording (`CoopDiagnostics` / `DiagnosticLogging`) is disabled in release builds; standard tags (`[boss-room]`, `[boss-level]`, `[boss-leap]`, `[boss-hud]`, `[coop]`) still appear in the normal MelonLoader log.
 
-## Upgrading from EchoTrialRestoration
+## Upgrading to v2.0.0
 
-Before upgrading to `CrucibleRestoration v1.1.0`, check for an older copy named `EchoTrialRestoration.dll`.
+Close the game and move `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/` if present. Replace the previous `CrucibleRestoration.dll`. You can leave old preferences in place.
 
-1. Close the game.
-2. **Delete `Mods\EchoTrialRestoration.dll`** to prevent double-loading conflicts.
-3. Place `CrucibleRestoration.dll` into `Mods\`.
-4. Old `[EchoTrialRestoration]` entries in `MelonPreferences.cfg` are safely ignored and can be left alone or removed manually.
+The standalone Darak mod prevents the built-in encounter from loading. After restarting, look for `UseUnbound=True` on the `[Darak] Built-in` line in `MelonLoader/Latest.log`.
 
 ## Multiplayer
 
 - Every player in a shared realm must install the **same `CrucibleRestoration.dll` build**. Compare `Build:` in each startup log, then `[coop] parity=` after joining the realm. Check `[coop-runtime]` for the active modifier limit and initialization status if the values differ.
+- On the same parity line, compare all four numbers after `darak=blind-v3/`. If they differ or `darak=unavailable` persists after everyone joins, check for a standalone Darak DLL and `[Darak]` errors before entering the pool.
 - Matchmaking and instanced realms are intentionally gated out.
 - Shared realms use native Trial 1 enemy HP and damage. The offline 75% rule and vendor restocks stay off. Boss Rush uses the same final encounter tuning in solo and co-op, with native party scaling.
 
@@ -104,9 +107,10 @@ Output DLL: `src/CrucibleRestoration/bin/Release/CrucibleRestoration.dll`.
 | --- | --- |
 | [Quick install](INSTALL-QUICK.md) ([中文](INSTALL-QUICK.zh-CN.md)) | Build ID check, MelonLoader setup, upgrade warning, backup & rollback |
 | [Spoken & Unspoken](docs/spoken-and-unspoken.md) | Story route, marketplace dialogue, 135 Crucible/cutscene subtitles, Atrium nodes |
-| [Trial 2 Boss Rush](docs/boss-rush.md) | 7-boss room table, co-op acceptance checks, log tags |
+| [Trial 2 Boss Rush](docs/boss-rush.md) | Seven fights, reward room, co-op checks and log tags |
+| [Darak’s second phase](docs/darak-dual-boss.md) | Combat mechanics and co-op setup |
 | [Echo recovery & enemy scaling](docs/echo-recovery.md) | Golden Echo Bag, abyss-fall rescue, boon recovery, offline vs shared-realm scaling |
-| [Changelog](CHANGELOG.md) | Release notes for `1.1.0` |
+| [Changelog](CHANGELOG.md) | Release notes for `2.0.0` |
 
 ## License & disclaimer
 

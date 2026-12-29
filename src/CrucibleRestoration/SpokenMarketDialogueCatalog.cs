@@ -89,7 +89,11 @@ namespace CrucibleRestoration
         where TMessage : class
         where TTimeline : class
     {
-        public readonly record struct TrackedEntry(TSubtitle Subtitle, TMessage OriginalMessage, TTimeline Timeline);
+        public readonly record struct TrackedEntry(
+            TSubtitle Subtitle,
+            TMessage OriginalMessage,
+            TTimeline Timeline,
+            TMessage InstalledMessage = null);
 
         private readonly Dictionary<IntPtr, TrackedEntry> _entries = new Dictionary<IntPtr, TrackedEntry>();
 
@@ -101,23 +105,48 @@ namespace CrucibleRestoration
             TMessage currentMessage,
             TTimeline timeline,
             Func<TSubtitle, bool> isSubtitleAlive,
-            Func<TMessage, bool> isRuntimeMessage)
+            Func<TMessage, bool> isRuntimeMessage,
+            TMessage installedMessage = null)
         {
             if (subtitleKey == IntPtr.Zero || subtitle == null || isSubtitleAlive == null || isRuntimeMessage == null)
                 return false;
 
             if (_entries.TryGetValue(subtitleKey, out var existing) && isSubtitleAlive(existing.Subtitle))
             {
-                if (existing.Timeline == null && timeline != null)
-                    _entries[subtitleKey] = existing with { Timeline = timeline };
-                return false;
+                bool reusedWithNewNative = currentMessage != null && !isRuntimeMessage(currentMessage) &&
+                    !ReferenceEquals(currentMessage, existing.OriginalMessage);
+                TMessage nextOriginal = reusedWithNewNative ? currentMessage : existing.OriginalMessage;
+                TTimeline nextTimeline = reusedWithNewNative ? timeline : (existing.Timeline ?? timeline);
+                TMessage nextInstalled = installedMessage ?? existing.InstalledMessage;
+                if (reusedWithNewNative ||
+                    !ReferenceEquals(nextTimeline, existing.Timeline) ||
+                    !ReferenceEquals(nextInstalled, existing.InstalledMessage))
+                {
+                    _entries[subtitleKey] = existing with
+                    {
+                        OriginalMessage = nextOriginal,
+                        Timeline = nextTimeline,
+                        InstalledMessage = nextInstalled
+                    };
+                }
+                return reusedWithNewNative;
             }
 
             if (currentMessage != null && isRuntimeMessage(currentMessage))
                 return false;
 
-            _entries[subtitleKey] = new TrackedEntry(subtitle, currentMessage, timeline);
+            _entries[subtitleKey] = new TrackedEntry(subtitle, currentMessage, timeline, installedMessage);
             return true;
+        }
+
+        public static bool ShouldRestore(
+            in TrackedEntry entry,
+            TMessage currentMessage,
+            Func<TMessage, TMessage, bool> matchesInstalled)
+        {
+            if (entry.InstalledMessage == null || currentMessage == null || matchesInstalled == null)
+                return false;
+            return matchesInstalled(currentMessage, entry.InstalledMessage);
         }
 
         public TrackedEntry[] DrainAll()

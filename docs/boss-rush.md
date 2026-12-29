@@ -1,6 +1,6 @@
 # Trial 2 Boss Rush Guide
 
-For **Crucible Restoration 1.1.0** on **No Rest for the Wicked Open Beta**. The original route uses Build `27653031` as its baseline. The audio guard has a separate version check.
+For **Crucible Restoration 2.0.0** on **No Rest for the Wicked Open Beta**. The original route uses Build `27653031` as its baseline. The audio guard has a separate version check.
 
 ## Startup & multiplayer
 
@@ -11,9 +11,9 @@ Starting with **1.0.0**, `CrucibleRestoration` removes all `MelonPreferences.cfg
 - Legacy pool entry, Trial 1, Trial 2 (Boss Rush), shared-realm co-op, and co-op pool re-entry are all enabled out of the box. Trial 3 and Trial 4 stay locked, and matchmaking / instanced realms remain gated.
 - Use the **same DLL build** on every client. Compare `Build:` at startup and `[coop] parity=` on realm entry. Check `[coop-runtime]` for the active hero modifier limit and recovery and entrance status.
 
-> **Upgrade note**: When upgrading from `EchoTrialRestoration`, delete old `Mods\EchoTrialRestoration.dll` before installing `Mods\CrucibleRestoration.dll` to avoid double-loading conflicts.
+> **Upgrading to 2.0.0** — Close the game. Move `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`, then replace `Mods/CrucibleRestoration.dll`. The standalone Darak plugin prevents the built-in encounter from loading.
 
-Background local diagnostic recording (`CoopDiagnostics` / `DiagnosticLogging`) is off in the `1.1.0` release build. Standard tags (`[boss-room]`, `[boss-level]`, `[boss-leap]`, `[boss-hud]`) still print to the normal MelonLoader log.
+Background local diagnostic recording (`CoopDiagnostics` / `DiagnosticLogging`) is off in the `2.0.0` release build. Standard tags (`[boss-room]`, `[boss-level]`, `[boss-leap]`, `[boss-hud]`) still print to the normal MelonLoader log.
 
 ## Room sequence & checks
 
@@ -21,33 +21,33 @@ Background local diagnostic recording (`CoopDiagnostics` / `DiagnosticLogging`) 
 | --- | --- | --- |
 | 0 | Second statue and pool | One player offers; both can enter. Pool preflight shows `index=0` as valid |
 | 1 | Warrick | Second player joins after the fight starts; HP and combat progress persist. Phase 2 fixed leap lands in-arena while normal jump attacks still track |
-| 2 | Wallowing Husk | The boss bar shows the Husk’s name. No additional health bar appears overhead |
-| 3 | Darak | Name and health bar display normally |
-| 4 | Plagued Darak | Defeating it advances directly to the Riven Twins |
-| 5 | Riven Twins | Both twins spawn cleanly (no empty room or Room 4 loop). Check `index=5 nugget=347037536032162506` |
+| 2 | Riven Twins | The twins now follow Warrick. Look for `index=2 nugget=347037536032162506` |
+| 3 | [Sewer Darak](darak-dual-boss.md) | Both halves fight after the split. Defeat both to continue |
+| 4 | Lost Huntress | The fight changes phase at 60% health |
+| 5 | Caretaker & Tusk | Defeat both in either order. Their Boss Rush health multipliers are 2.75× and 2.25× respectively |
 | 6 | Echo Knight | Defeat the mounted phase, then the knight on foot. Dismounting alone does not clear the room |
-| 7 | Broken Vow & Bulwark | One bar at the start, two when the shield detaches. Defeat both to open the reward room |
+| 7 | Broken Vow & Bulwark | One bar at the start, two when the shield detaches. Defeat Broken Vow to open the reward room |
 | 8 | Reward room | Check the three-choice chest, return near the second statue, replay, and switch back to Trial 1 |
 
-Enemies, bosses and summons in Trial 2 no longer drop Crucible Traces. Breakable objects can still drop them.
+Fights one through five use their story encounter music. The final two retain their trial music. Enemies, bosses and summons in Trial 2 no longer drop Crucible Traces. Breakable objects can still drop them.
 
 ## The final encounter
 
-Bulwark unfolds when it leaves Broken Vow’s hand. While detached, each opponent has a separate health bar and, if enabled in the game, a stagger bar. The shield bar hides when reattached. If Broken Vow dies first, Bulwark keeps fighting.
+Bulwark unfolds when it leaves Broken Vow’s hand. While detached, each opponent has a separate health bar and, if enabled in the game, a stagger bar. The shield bar hides when reattached. Defeating Broken Vow also destroys Bulwark, even if it has never detached. If Bulwark dies first, Broken Vow keeps fighting.
 
-At the same level, difficulty, offering and party size, Broken Vow’s body uses **125% of the on-foot Echo Knight’s stats** for health, damage, poise damage and defense, armor, block resistance, knockback resistance and status buildup threshold. Bulwark keeps its independent tuning.
+At the same level, difficulty, offering and party size, Broken Vow’s body uses **80% of the on-foot Echo Knight’s stats** for health, damage, poise damage and defense, armor, block resistance, knockback resistance and status buildup threshold. Bulwark keeps its independent tuning.
 
 | Stat | Echo Knight on foot | Broken Vow |
 | --- | ---: | ---: |
-| Max health multiplier | 14× | 17.5× |
-| Damage multiplier | ~3.4× | ~4.25× |
-| Extra stagger reduction on Hard | 30% | 37.5% |
+| Max health multiplier | 14× | 11.2× |
+| Damage multiplier | ~3.4× | ~2.72× |
+| Extra stagger reduction on Hard | 30% | 24% |
 
 The body also loses its infection resistance penalty. Native party scaling still applies. Attack multipliers, armor and game limits affect the actual HP lost per hit and how many hits cause stagger.
 
 ## Co-op
 
-A surviving teammate in the same fight can revive a downed player. After a room clear, a revived player can also hold the return prompt to bring the party back to the starting point. If a player dies, only the returning player travels through the pool while another teammate stays in the run. A full wipe resets the next run to Warrick.
+A surviving teammate in the same fight can revive a downed player. After a room clear, a revived player can also hold the return prompt to bring the party back to the starting point. If a player dies, only the returning player travels through the pool while another teammate stays in the run. A full wipe resets the next run to Warrick. Transfers wait for the full active roster. Pool re-entry checks that a teammate is still fighting and the party has not started to leave.
 
 ## Log tags & limits
 

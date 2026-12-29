@@ -33,22 +33,28 @@ namespace CrucibleRestoration
         public int PendingCount => Math.Max(0, Volatile.Read(ref _count));
         public int DroppedCount => Volatile.Read(ref _dropped);
 
-        public void EnqueueInfo(string message) => Enqueue(LogSeverity.Info, message);
-        public void EnqueueWarning(string message) => Enqueue(LogSeverity.Warning, message);
-        public void EnqueueError(string message) => Enqueue(LogSeverity.Error, message);
+        public void EnqueueInfo(string message) => TryEnqueueInfo(message);
+        public void EnqueueWarning(string message) => TryEnqueueWarning(message);
+        public void EnqueueError(string message) => TryEnqueueError(message);
+        public void Enqueue(LogSeverity severity, string message) => TryEnqueue(severity, message);
 
-        public void Enqueue(LogSeverity severity, string message)
+        public bool TryEnqueueInfo(string message) => TryEnqueue(LogSeverity.Info, message);
+        public bool TryEnqueueWarning(string message) => TryEnqueue(LogSeverity.Warning, message);
+        public bool TryEnqueueError(string message) => TryEnqueue(LogSeverity.Error, message);
+
+        public bool TryEnqueue(LogSeverity severity, string message)
         {
-            if (string.IsNullOrEmpty(message)) return;
+            if (string.IsNullOrEmpty(message)) return false;
             Recorder?.Observe(message);
             if (Interlocked.Increment(ref _count) > _capacity)
             {
                 Interlocked.Decrement(ref _count);
                 Interlocked.Increment(ref _dropped);
-                return;
+                return false;
             }
 
             _queue.Enqueue(new Entry(severity, message));
+            return true;
         }
 
         public int Flush(Action<string> info, Action<string> warning, Action<string> error, int maxItems = 64)

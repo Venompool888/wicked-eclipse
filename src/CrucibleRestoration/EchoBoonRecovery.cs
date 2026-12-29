@@ -93,25 +93,34 @@ namespace CrucibleRestoration
                 ReleaseBoons(frame, state.Run, record);
         }
 
-        private static void RestoreBoons(Frame frame, ulong run, RuntimeCharacterReference character, EchoBag pending)
+        private static bool RestoreBoons(Frame frame, ulong run, RuntimeCharacterReference character, EchoBag pending)
         {
-            var data = FindBoons(frame, run, pending);
-            if (data == null) return;
+            EntityRef hero = default;
+            int previousLimit = 0;
+            QList<AssetRefBoonData> history = null;
+            QList<BoonInstance> active = null;
+            bool mutated = false;
             try
             {
-                var hero = RuntimeCharacterDataAPI.GetCharacterHero(frame, character);
+                var data = FindBoons(frame, run, pending);
+                if (data == null) return false;
+                hero = RuntimeCharacterDataAPI.GetCharacterHero(frame, character);
                 var roster = InfiniteDungeonAPI.GetPerCharacterData(frame);
                 int slot = FindCharacterSlot(roster, character);
-                if (slot < 0 || !roster[slot].IsInActiveRun || (roster[slot].PickedBoons?.Ptr.Offset ?? 0) == 0) return;
-                var history = frame.ResolveList(roster[slot].PickedBoons);
-                var active = ActiveBoons(frame, hero, EcsAccess.Write, out _);
+                if (slot < 0 || !roster[slot].IsInActiveRun || (roster[slot].PickedBoons?.Ptr.Offset ?? 0) == 0)
+                    return false;
+                history = frame.ResolveList(roster[slot].PickedBoons);
+                active = ActiveBoons(frame, hero, EcsAccess.Write, out previousLimit);
                 if (active == null || active.IsDefault || active._list == null || active.Count != 0 ||
-                    history == null || history.IsDefault || history._list == null || history.Count != 0) return;
+                    history == null || history.IsDefault || history._list == null || history.Count != 0)
+                    return false;
 
                 var instances = MemoryMarshal.Cast<byte, BoonInstance>(BoonArchive.Instances(data));
                 var purchased = MemoryMarshal.Cast<byte, AssetRefBoonData>(BoonArchive.History(data));
+
                 // CleanBoons shrinks the cap for extra boons. Restore it exactly,
                 // along with each stack count, paused flag and remaining duration.
+                mutated = true;
                 BoonsAPI.SetMaxBoons(frame, hero, data->Limit);
                 foreach (var boon in purchased) history.Add(boon);
                 foreach (var instance in instances) active.Add(instance);
@@ -119,13 +128,29 @@ namespace CrucibleRestoration
                 // Rebuild modifiers only. Activating purchases again would also
                 // roll extra cards, replay skip-room effects and grant consumables.
                 foreach (var instance in instances)
-                {
-                    try { frame.Signals.OnInitializeBoon(hero, instance); }
-                    catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
-                }
+                    frame.Signals.OnInitializeBoon(hero, instance);
+
                 _logBuffer?.EnqueueInfo($"[echo-recovery] frame={frame.Number} restored={instances.Length} picked={purchased.Length}");
+                return true;
             }
-            finally { frame.HeapFree(new Ptr(pending.BoonOffset)); }
+            catch (Exception ex)
+            {
+                if (mutated)
+                {
+                    try
+                    {
+                        if (history != null && !history.IsDefault && history._list != null)
+                            while (history.Count > 0) history.RemoveAt(history.Count - 1);
+                        if (active != null && !active.IsDefault && active._list != null)
+                            while (active.Count > 0) active.RemoveAt(active.Count - 1);
+                        BoonsAPI.SetMaxBoons(frame, hero, previousLimit);
+                    }
+                    catch (Exception rollbackEx) { RecordHookFailure(_recoveryBreaker, rollbackEx); }
+                }
+                RecordHookFailure(_recoveryBreaker, ex);
+                _logBuffer?.EnqueueWarning($"[echo-recovery] frame={frame.Number} boon restore failed ({ex.GetType().Name}); retaining archive");
+                return false;
+            }
         }
     }
 }

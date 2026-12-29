@@ -15,9 +15,16 @@ namespace CrucibleRestoration
 {
     internal static unsafe partial class EchoTrialHooks
     {
-        private static readonly HashSet<IntPtr> _brokenVowCompleteApplied = new();
-        private static readonly List<(Action Apply, Action Undo)> _brokenVowCompleteAppliedEdits = new();
+        private static readonly object _brokenVowCompleteLock = new();
+        private static readonly ContentLedger _brokenVowLedger = new();
         private static int _brokenVowCompleteErrors;
+        private static volatile BossRushContentState _rushContent = BossRushContentState.Blocked("not-initialized");
+
+        private static bool IsNativeAssetGone(Exception error) =>
+            error is ObjectDisposedException or ObjectCollectedException;
+
+        private static void LogContentUndoError(int index, Exception error) =>
+            _logBuffer?.EnqueueWarning($"[boss-content] undo edit={index} failed ({error.GetType().Name})");
 
         private static void InstallBrokenVowComplete(PatchOwner harmony)
         {
@@ -29,24 +36,49 @@ namespace CrucibleRestoration
 
         private static void ResetBrokenVowComplete()
         {
-            lock (_brokenVowCompleteApplied)
+            lock (_brokenVowCompleteLock)
             {
                 UndoBrokenVowCompleteLocked();
                 _brokenVowCompleteErrors = 0;
             }
         }
 
-        private static void UndoBrokenVowCompleteLocked()
+        // Only undo assets owned by a different simulation game instance. A late view
+        // callback observing ptrA -> ptrB must never undo Session B's already-applied edits.
+        private static void ResetBrokenVowCompleteIfNotOwnedBy(long activeGameId)
         {
-            UndoCommitted(_brokenVowCompleteAppliedEdits);
-            _brokenVowCompleteApplied.Clear();
+            lock (_brokenVowCompleteLock)
+            {
+                if (!_brokenVowLedger.IsDirty &&
+                    !ShouldUndoOnSessionReplacement(_brokenVowLedger.OwnerSessionId, activeGameId))
+                    return;
+                UndoBrokenVowCompleteLocked();
+                _brokenVowCompleteErrors = 0;
+            }
+        }
+
+        private static bool UndoBrokenVowCompleteLocked()
+        {
+            _rushContent = BossRushContentState.Blocked("undo");
+            bool clean = _brokenVowLedger.UndoAll(LogContentUndoError, IsNativeAssetGone);
+            if (!clean)
+            {
+                int remaining = _brokenVowLedger.PendingUndoCount;
+                _rushContent = BossRushContentState.Blocked($"undo-incomplete:{remaining}");
+                _logBuffer?.EnqueueWarning(
+                    $"[boss-content] retained {remaining} unresolved live undo edit(s); blocking new transactions until reverted");
+                return false;
+            }
+            _rushContent = BossRushContentState.Blocked("not-initialized");
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PrefixBrokenVowCompleteInit(Frame __0)
         {
-            lock (_brokenVowCompleteApplied)
+            lock (_brokenVowCompleteLock)
             {
+                _rushContent = BossRushContentState.Blocked("initializing");
                 bool allowed = false;
                 try
                 {
@@ -54,6 +86,7 @@ namespace CrucibleRestoration
                     // co-op checks here; BossRushPolicy.Enabled already requires DisableContentInstancing.
                     var user = __0?.RuntimeConfig?.User;
                     var game = __0?.Game;
+                    long activeGameId = game != null ? game.Pointer.ToInt64() : 0;
                     var flags = user?.InitialGameFlags ?? default;
                     bool instanced = (flags & (MoonGameFlags.IsInstancedSession | MoonGameFlags.IsCrucibleSession |
                         MoonGameFlags.IsEncounterSession | MoonGameFlags.IsCinematicRewatchSession | MoonGameFlags.PlayPrologue)) != 0
@@ -68,10 +101,25 @@ namespace CrucibleRestoration
                         return;
                     }
 
+                    // If a new session starts before the main-thread replacement callback runs (or
+                    // if a prior undo left unresolved live edits), revert cleanly before staging.
+                    if (_brokenVowLedger.IsDirty ||
+                        ShouldUndoOnSessionReplacement(_brokenVowLedger.OwnerSessionId, activeGameId))
+                    {
+                        if (!UndoBrokenVowCompleteLocked())
+                            return;
+                    }
+
                     var context = __0.Context;
                     var resources = context?.ResourceManager;
                     var serializer = context?.AssetSerializer;
-                    if (resources == null || serializer == null) return;
+                    if (resources == null || serializer == null)
+                    {
+                        _rushContent = BossRushContentState.Blocked("missing-resources");
+                        if (Interlocked.Increment(ref _brokenVowCompleteErrors) <= 5)
+                            _logBuffer?.EnqueueWarning("[broken-vow-content] missing resources or serializer");
+                        return;
+                    }
 
                     T Asset<T>(long guid) where T : AssetObject =>
                         resources.GetAsset(new AssetGuid { Value = guid })?.TryCast<T>()
@@ -82,7 +130,7 @@ namespace CrucibleRestoration
                     var executioner = Asset<GenericBossAiControllerData>(ControllerGuid);
                     var shield = Asset<GenericBossAiControllerData>(ShieldControllerGuid);
                     var edits = new List<(Action Apply, Action Undo)>();
-                    var staged = new List<IntPtr>(4);
+                    var staged = new List<IntPtr>(8);
                     string polygon = null;
                     if (Stage(body) && !body.IsBoss)
                         edits.Add((() => body.IsBoss = true, () => body.IsBoss = false));
@@ -90,22 +138,50 @@ namespace CrucibleRestoration
                         polygon = StageBrokenVowDirector(edits, director, Asset<BossBattleDirectorStrategyData>);
                     if (Stage(executioner)) StageBrokenVowExecutionerAi(edits, executioner, serializer);
                     if (Stage(shield)) StageBrokenVowShieldAi(edits, shield, serializer);
-                    if (staged.Count == 0) return;
 
-                    Commit(edits);
-                    _brokenVowCompleteAppliedEdits.AddRange(edits);
-                    foreach (var pointer in staged) _brokenVowCompleteApplied.Add(pointer);
-                    _logBuffer?.EnqueueInfo($"[broken-vow-content] assets={staged.Count} edits={edits.Count}{polygon}");
+                    StageDonorEncounters(edits, Stage, resources, serializer,
+                        out var donorAStorage, out var donorAStrategy, out var donorBStorage, out var donorBStrategy);
+
+                    if (staged.Count > 0)
+                    {
+                        _brokenVowLedger.CommitBatch(edits, staged, activeGameId, IsNativeAssetGone);
+                        _logBuffer?.EnqueueInfo($"[broken-vow-content] assets={staged.Count} edits={edits.Count}{polygon}");
+                    }
+                    else
+                    {
+                        _brokenVowLedger.ConfirmOwnerSession(activeGameId);
+                    }
+
+                    bool brokenVowReady = _brokenVowLedger.HasApplied(body.Pointer) &&
+                        _brokenVowLedger.HasApplied(director.Pointer) &&
+                        _brokenVowLedger.HasApplied(executioner.Pointer) &&
+                        _brokenVowLedger.HasApplied(shield.Pointer);
+                    bool donorAReady = _brokenVowLedger.HasApplied(donorAStorage.Pointer) &&
+                        _brokenVowLedger.HasApplied(donorAStrategy.Pointer);
+                    bool donorBReady = _brokenVowLedger.HasApplied(donorBStorage.Pointer) &&
+                        _brokenVowLedger.HasApplied(donorBStrategy.Pointer);
+                    _rushContent = BossRushContentState.Publish(
+                        _brokenVowLedger.OwnerSessionId, brokenVowReady, donorAReady, donorBReady);
 
                     bool Stage(AssetObject asset)
                     {
-                        if (_brokenVowCompleteApplied.Contains(asset.Pointer)) return false;
+                        if (_brokenVowLedger.HasApplied(asset.Pointer)) return false;
                         staged.Add(asset.Pointer);
                         return true;
                     }
                 }
                 catch (Exception ex)
                 {
+                    if (_brokenVowLedger.IsDirty)
+                    {
+                        _rushContent = BossRushContentState.Blocked($"rollback-incomplete:{_brokenVowLedger.PendingUndoCount}");
+                        _logBuffer?.EnqueueWarning(
+                            $"[boss-content] commit rollback retained {_brokenVowLedger.PendingUndoCount} unresolved live undo edit(s)");
+                    }
+                    else
+                    {
+                        _rushContent = BossRushContentState.Blocked($"init-failed:{ex.GetType().Name}");
+                    }
                     if (!allowed) UndoBrokenVowCompleteLocked();
                     // Only throttle diagnostics; a peer-local error must never disable a later init.
                     if (Interlocked.Increment(ref _brokenVowCompleteErrors) > 5) return;

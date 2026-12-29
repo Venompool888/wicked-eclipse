@@ -166,5 +166,27 @@ namespace CrucibleRestorationTests
         {
             Assert.Equal(expected, QuestGateEvaluator.IsCrucibleStepGuid(stepGuid));
         }
+
+        [Fact]
+        public void ShouldBypassElsaSpawnProximity_DefersMarketElsaWhileWhisperIsPresentOrUncertain()
+        {
+            Assert.True(QuestGateEvaluator.ShouldBypassElsaSpawnProximity(
+                QuestGateEvaluator.ElsaMarket,
+                QuestGateEvaluator.ElsaSacrament,
+                storyEntranceAllowed: true,
+                allRoadsRegistered: false,
+                sacramentComplete: true,
+                step010State: QuestGateEvaluator.QuestStepStateActive,
+                whisperElsaPresentOrUncertain: false));
+
+            Assert.False(QuestGateEvaluator.ShouldBypassElsaSpawnProximity(
+                QuestGateEvaluator.ElsaMarket,
+                QuestGateEvaluator.ElsaSacrament,
+                storyEntranceAllowed: true,
+                allRoadsRegistered: false,
+                sacramentComplete: true,
+                step010State: QuestGateEvaluator.QuestStepStateActive,
+                whisperElsaPresentOrUncertain: true));
+        }
     }
 }

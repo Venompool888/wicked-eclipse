@@ -1,3 +1,4 @@
+using System;
 using CrucibleRestoration;
 using Xunit;
 
@@ -194,7 +195,7 @@ namespace CrucibleRestorationTests
                 Assert.Equal(matched, CoopReentryPolicy.Enabled(policy, TrialPhase.Locked, key, source));
                 // A missing key must not let a predicted callback reintegrate shared content.
                 Assert.Equal(source == First || source == Source, CoopTrialPolicy.SkipPredictedPoolTrigger(policy, false, source));
-                Assert.Equal(matched && source == Source, CoopTrialPolicy.SkipPredictedRushTransfer(policy, false, key, source));
+                Assert.Equal(source == Source, CoopTrialPolicy.SkipPredictedRushTransfer(policy, false, source));
                 Assert.Equal(matched, CoopTrialPolicy.CheckEntry(2, 2, TrialPhase.Open, source,
                     CoopTrialPolicy.Expected(policy.Config, key)) == TrialCheck.Proceed);
             }
@@ -212,7 +213,7 @@ namespace CrucibleRestorationTests
             {
                 bool defer = enabled && !verified;
                 Assert.Equal(defer, CoopTrialPolicy.SkipPredictedPoolTrigger(policy, verified, Source));
-                Assert.Equal(defer, CoopTrialPolicy.SkipPredictedRushTransfer(policy, verified, Key, Source));
+                Assert.Equal(defer, CoopTrialPolicy.SkipPredictedRushTransfer(policy, verified, Source));
                 Assert.Equal(defer, CoopTrialPolicy.SkipPredictedStreaming(policy, verified, true, Source));
                 Assert.False(CoopTrialPolicy.SkipPredictedStreaming(policy, verified, false, Source));
                 Assert.False(CoopTrialPolicy.SkipPredictedStreaming(policy with { IsCoop = false }, verified, true, Source));
@@ -225,12 +226,22 @@ namespace CrucibleRestorationTests
         [Fact]
         public void LiveIdentityIsIndependentFromTheRequestedRoom()
         {
-            int[] instances = { 0, -195804871, -214597907, 92273670, 877923870, -151632346, 1078548516, -1736484318, 0 };
+            int[] instances = { 0, -195804871, -151632346, 877923870, -214597907, 92273670, 1078548516, -1736484318, 0 };
             for (int i = 0; i < instances.Length; i++)
             {
                 Assert.Equal(instances[i], BossRushPolicy.BossInstance(i));
                 Assert.Equal(BossRushPolicy.BossNugget(i) != 0, instances[i] != 0);
+                Assert.Equal(i == 5 ? BossRushDonorPolicy.TuskInstanceId : 0, BossRushPolicy.SecondaryBossInstance(i));
+                if (instances[i] != 0)
+                {
+                    Assert.True(BossRushPolicy.MatchesBossInstance(i, instances[i]));
+                    Assert.Equal(i, BossRushPolicy.FindBossFloor(instances[i]));
+                }
             }
+            Assert.True(BossRushPolicy.MatchesBossInstance(5, BossRushDonorPolicy.TuskInstanceId));
+            Assert.False(BossRushPolicy.MatchesBossInstance(4, BossRushDonorPolicy.TuskInstanceId));
+            Assert.Equal(5, BossRushPolicy.FindBossFloor(BossRushDonorPolicy.TuskInstanceId));
+            Assert.Equal(0, BossRushPolicy.FindBossFloor(0));
             Assert.Equal(0, BossRushPolicy.BossInstance(9));
         }
 
@@ -241,7 +252,7 @@ namespace CrucibleRestorationTests
             var moving = new ReentryMember(3, true, true, true, 4, 3, false);
             Assert.Equal(ReentryDecision.Transition, CoopReentryPolicy.FindSurvivor(1, 3, new[] { survivor, moving }, out _));
             Assert.Equal(ReentryDecision.Return, CoopReentryPolicy.FindSurvivor(1, 3, new[] { survivor }, out var target));
-            Assert.Equal(347037536032162506L, BossRushPolicy.BossNugget(target.Floor));
+            Assert.Equal(1895530167724632230L, BossRushPolicy.BossNugget(target.Floor));
             Assert.Equal(ReentryDecision.NoSurvivor, CoopReentryPolicy.FindSurvivor(1, 3,
                 new[] { survivor with { Alive = false } }, out _));
         }
@@ -332,6 +343,77 @@ namespace CrucibleRestorationTests
             Assert.False(CoopReentryPolicy.CanReenterFloor(First, 0));
             for (int floor = 1; floor <= 10; floor++)
                 Assert.True(CoopReentryPolicy.CanReenterFloor(First, floor));
+        }
+
+        [Fact]
+        public void SourceOwnsThePredictionBarrierEvenWhenStatueIsBeingReset()
+        {
+            var policy = Shared(true, 3, 2);
+            foreach (long key in new[] { 0L, QuestGateEvaluator.Step011Unlock1stTrial, Key })
+            {
+                Assert.True(CoopTrialPolicy.SkipPredictedStreaming(policy, false, true, Source));
+                Assert.Equal(key == Key, CoopTrialPolicy.Matches(policy.Config, key, Source));
+                Assert.False(CoopTrialPolicy.ExecutePredictedRushTransferGuard(policy, false, () => Source));
+                Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(policy, true, () => Source));
+            }
+        }
+
+        [Fact]
+        public void AFailedDiagnosticCannotAuthorizeAPredictedTransferOrBlockConfirmedReplay()
+        {
+            var policy = Shared(true, 3, 3);
+            int failures = 0;
+            long Read() => throw new InvalidOperationException("source unavailable");
+            void Report(Exception error)
+            {
+                failures++;
+                throw new ObjectDisposedException("recorder");
+            }
+            Assert.False(CoopTrialPolicy.ExecutePredictedRushTransferGuard(policy, false, Read, Report));
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(policy, true, Read, Report));
+            Assert.False(CoopTrialPolicy.ExecutePredictedRushTransferGuard(policy, false, () => Source, Report));
+            Assert.Equal(1, failures);
+        }
+
+        [Fact]
+        public void PredictedSharedBossRushDefersOnLateExceptionWhileOfflineAndOtherSourcesPassThrough()
+        {
+            var coopEnabled = Shared(true, 2, 2);
+            var coopDisabled = Shared(false, 2, 2);
+            var offline = EchoTrialPolicy.EvaluateGameplayOverrides(
+                SessionSafetySnapshot.FromFrame(true, 1, 1, false, false),
+                EchoTrialConfig.CreateDefault());
+
+            Exception captured = null;
+            // The source read itself may fail when the trial is being torn down.
+            bool allowOnException = CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                coopEnabled,
+                verified: false,
+                () => throw new InvalidOperationException("source unavailable"),
+                ex => captured = ex);
+            Assert.False(allowOnException);
+            Assert.IsType<InvalidOperationException>(captured);
+
+            // A verified, offline or disabled transfer must not depend on a source read.
+            int readerCalls = 0;
+            int errorCallbacks = 0;
+            long NeverRead() { readerCalls++; throw new InvalidOperationException("should not read"); }
+            void NoError(Exception _) => errorCallbacks++;
+
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                offline, verified: false, NeverRead, NoError));
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                coopDisabled, verified: false, NeverRead, NoError));
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                coopEnabled, verified: true, NeverRead, NoError));
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                coopEnabled, verified: false, () => 0, NoError));
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                coopEnabled, verified: false, () => 1509816363606571268L, NoError));
+            Assert.True(CoopTrialPolicy.ExecutePredictedRushTransferGuard(
+                coopEnabled, verified: false, () => First, NoError));
+            Assert.Equal(0, readerCalls);
+            Assert.Equal(0, errorCallbacks);
         }
     }
 }

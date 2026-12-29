@@ -66,16 +66,19 @@ namespace CrucibleRestoration
             IsElsaMarketProximityWindow(storyEntranceAllowed, allRoadsRegistered, sacramentComplete, step010State);
 
         // Allow market Elsa (2103180064) to spawn immediately once patrolling Elsa
-        // despawns, even if a hero is already standing near the Sacrament market.
+        // despawns, even if a hero is already standing near the Sacrament market,
+        // unless Whisper Elsa (-1417931535) is still spawned/interacting/uncertain.
         internal static bool ShouldBypassElsaSpawnProximity(
             long npcInstanceGuid,
             long npcDataGuid,
             bool storyEntranceAllowed,
             bool allRoadsRegistered,
             bool sacramentComplete,
-            long step010State) =>
+            long step010State,
+            bool whisperElsaPresentOrUncertain = false) =>
             npcDataGuid == ElsaSacrament &&
             npcInstanceGuid == ElsaMarket &&
+            !whisperElsaPresentOrUncertain &&
             IsElsaMarketProximityWindow(storyEntranceAllowed, allRoadsRegistered, sacramentComplete, step010State);
 
         // OpenBeta gates stonemasonsShop/{default, floorDestroyed} on the stripped

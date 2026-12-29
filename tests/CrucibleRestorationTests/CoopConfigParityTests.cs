@@ -78,12 +78,19 @@ namespace CrucibleRestorationTests
             Assert.Equal(a, def);
             Assert.Matches(new Regex(@"\A[0-9A-F]{8}\z"), a.Hash);
             Assert.Equal(
-                "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1 modCap=4096",
+                "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1 rushRoster=2 vowPct=80 modCap=4096",
                 a.Flags);
             Assert.Equal($"[coop] parity={a.Hash} flags=({a.Flags})", a.FormatLogLine());
 
             // Null config falls back deterministically to default config.
             Assert.Equal(def, CoopConfigParity.Compute(null));
+        }
+
+        [Fact]
+        public void DisabledBossRushOmitsBrokenVowBalance()
+        {
+            var cfg = new EchoTrialConfig { UnlockTrial2 = false };
+            Assert.DoesNotContain("vowPct=", CoopConfigParity.Compute(cfg).Flags);
         }
 
         [Fact]
@@ -290,6 +297,43 @@ namespace CrucibleRestorationTests
             Assert.False(report.HasLoss);
             Assert.DoesNotContain(report.Rows, r => r.Tag == "[unparsed]");
             Assert.Contains(report.Rows, r => r.Tag == "[session-frame]");
+        }
+
+        [Theory]
+        [InlineData(81, 81, true, true, "6F846E13")]
+        [InlineData(144, 144, true, true, "59EE45AB")]
+        [InlineData(4096, 4096, true, true, "AA49BC3B")]
+        [InlineData(4096, 81, true, true, "5EA6DB18")]
+        [InlineData(4096, null, false, true, "D06B39A8")]
+        [InlineData(4096, 4096, false, true, "7737F693")]
+        [InlineData(4096, 4096, true, false, "85450813")]
+        public void AllVerifiedParityHashVectorsMatchExpectedFnv1a(
+            int requested, int? active, bool recovery, bool entrance, string expectedHash)
+        {
+            var cfg = new EchoTrialConfig
+            {
+                AllowMultiplayer = true,
+                UnlockTrial1 = true,
+                DisableContentInstancing = true,
+                UnlockTrial2 = true,
+                AllowCoopReentry = true,
+                RestoreFoodHealingAndDisableTraceHeal = true,
+                DisableStageModifierChoices = true,
+                UnlockAtriumAccess = true,
+                UnlockBloodDoor = true,
+                UnlockSeneschalShop = true,
+                DropEchoBag = true,
+                KeepEchoBoons = true,
+                HeroModifierCap = requested
+            };
+            var runtime = new CoopRuntimeStatus(requested, active, recovery, entrance);
+            Assert.Equal(expectedHash, CoopConfigParity.ComputeRuntime(cfg, runtime).Hash);
+        }
+
+        [Fact]
+        public void MissingRuntimeSnapshotHashMatchesExpectedFnv1a()
+        {
+            Assert.Equal("D16B3B3B", CoopConfigParity.ComputeRuntime(BaselineCoop(), null).Hash);
         }
     }
 }

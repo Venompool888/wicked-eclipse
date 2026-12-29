@@ -27,10 +27,9 @@ namespace CrucibleRestoration
         private static volatile AddModifierNative _addOriginal;
         private static volatile ModifierTracePolicy _trace;
         private static bool _modifierViewReady;
-        private static long _nextModifierView;
+        private static readonly PlaylistPollBackoff _playlistBackoff = new();
         private static int _traceErrors, _snapshotNumber;
         private static volatile ModifierOverflowGuard _overflowGuard;
-        private static int _playlistErrors;
 
         private static void InstallModifierOverflowGuard(HarmonyLib.Harmony harmony)
         {
@@ -56,9 +55,12 @@ namespace CrucibleRestoration
                     throw new MissingFieldException(owner.FullName, "Error(string) MethodInfo");
                 IntPtr address = Marshal.ReadIntPtr(methodInfoPtr);
                 ulong addr = (ulong)address.ToInt64();
-                if (addr < start || addr >= end || (end - addr) < 16)
-                    throw new InvalidOperationException("entry-range");
-                if (!ModifierOverflowGuard.IsSafePatchPrologue(new ReadOnlySpan<byte>((void*)address, 16)))
+                if (!ModifierCapPatch.TryLookupFunctionEntry(addr, start, end, out ulong imageBase, out ulong fnStart, out ulong fnEnd, out string pdataError))
+                    throw new InvalidOperationException(pdataError);
+                if (!ModifierOverflowGuard.IsValidFunctionEntry(addr, start, end, imageBase, fnStart, fnEnd, out string entryError))
+                    throw new InvalidOperationException(entryError);
+                int inspectLen = (int)Math.Min(fnEnd - fnStart, 16UL);
+                if (!ModifierOverflowGuard.IsSafePatchPrologue(new ReadOnlySpan<byte>((void*)address, inspectLen)))
                     throw new InvalidOperationException("entry-prologue");
                 PatchRequired(harmony, owner, "Error", new[] { typeof(string) }, typeof(void),
                     prefix: nameof(PrefixModifierOverflowError));
@@ -81,9 +83,16 @@ namespace CrucibleRestoration
 
         private static void UpdateOverflowGuard(long source, long now)
         {
-            int repeats = _overflowGuard?.Update(source, now) ?? 0;
-            if (repeats > 0)
-                _logBuffer.EnqueueWarning($"[mod81] overflow repeats={repeats} limit={ModifierCapPatch.LimitLabel} new modifiers ignored");
+            var guard = _overflowGuard;
+            if (guard == null) return;
+            var reports = guard.DrainReports(source, now, ModifierCapPatch.ActiveCap);
+            for (int i = 0; i < reports.Length; i++)
+            {
+                var report = reports[i];
+                string mismatch = report.MatchesActiveCap ? "" : $" expected={ModifierCapPatch.LimitLabel} mismatch=True";
+                _logBuffer.EnqueueWarning(
+                    $"[mod81] overflow repeats={report.Repeats} limit={report.ObservedLimit}{mismatch} new modifiers ignored");
+            }
         }
 
         private static void InstallModifierTrace()
@@ -129,9 +138,8 @@ namespace CrucibleRestoration
         private static void ResetModifierTrace()
         {
             UpdateOverflowGuard(0, Environment.TickCount64);
-            _playlistErrors = 0;
+            _playlistBackoff.Reset();
             _trace = null;
-            _nextModifierView = 0;
             Volatile.Write(ref _traceErrors, 0);
             ModifierSnapshot.Reset();
         }
@@ -160,23 +168,25 @@ namespace CrucibleRestoration
         {
             long now = Environment.TickCount64;
             bool trace = _modifierViewReady && Volatile.Read(ref _traceErrors) < 5;
-            if ((!trace && _overflowGuard == null) || now < _nextModifierView || _playlistErrors >= 5) return;
-            _nextModifierView = now + 250;
+            if ((!trace && _overflowGuard == null) || !_playlistBackoff.CanPoll(now)) return;
             Frame frame;
             long source;
             try
             {
                 frame = ViewFrame.ActiveNoAssertMaybeNull?.GetQtnVerified();
                 source = frame == null ? 0 : InfiniteDungeonAPI.GetSourcePlaylist(frame).Id.Value;
-                _playlistErrors = 0;
+                _playlistBackoff.RecordSuccess(now, out int priorErrors, out bool recovered);
+                if (recovered)
+                    _logBuffer?.EnqueueInfo($"[mod81] playlist polling recovered after {priorErrors} errors");
             }
             catch (Exception ex)
             {
                 UpdateOverflowGuard(0, now);
-                if (++_playlistErrors == 5)
+                _playlistBackoff.RecordFailure(now, out _, out long delayMs, out bool enteredDegraded);
+                if (enteredDegraded)
                 {
                     _trace = null;
-                    _logBuffer.EnqueueWarning($"[mod81] playlist unavailable ({ex.GetType().Name}), passing errors through until menu");
+                    _logBuffer.EnqueueWarning($"[mod81] playlist unavailable ({ex.GetType().Name}), backing off retry={delayMs}ms");
                 }
                 return;
             }

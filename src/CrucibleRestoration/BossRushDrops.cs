@@ -12,6 +12,8 @@ namespace CrucibleRestoration
     {
         private static int _dropWarnings;
 
+        private static void ResetBossRushDrops() => Volatile.Write(ref _dropWarnings, 0);
+
         internal static void InstallBossRushDrops(PatchOwner harmony)
         {
             ArgumentNullException.ThrowIfNull(harmony);

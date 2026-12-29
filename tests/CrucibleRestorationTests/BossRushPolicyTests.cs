@@ -20,19 +20,29 @@ namespace CrucibleRestorationTests
         }
 
         [Fact]
-        public void AllSevenBossesHaveOneFixedEntryInTheOldSecondTrialOrder()
+        public void AllSevenBossesHaveOneFixedEntryInTheBossRushOrder()
         {
             long[] expected =
             {
-                0, 738488087421578882L, 4168046500656966451L, 1895530167724632230L,
-                4088593489119459626L, 347037536032162506L, 4566086479376758879L,
-                494262534656620643L, 0
+                0,
+                738488087421578882L,  // F1: Warrick
+                347037536032162506L,  // F2: Riven Twins
+                4088593489119459626L, // F3: Sewer Darak
+                4168046500656966451L, // F4: Lost Huntress (Donor A)
+                1895530167724632230L, // F5: Caretaker + Tusk (Donor B)
+                4566086479376758879L, // F6: Echo Knight
+                494262534656620643L,  // F7: Broken Vow
+                0
             };
             Assert.Equal(8, BossRushPolicy.LastRoom);
             Assert.Equal(9, BossRushPolicy.LastRoom + 1);
+            Assert.Equal(2, BossRushPolicy.RosterRevision);
             Assert.Equal(default, BossRushPolicy.Room(0));
             Assert.Equal(default, BossRushPolicy.Room(9));
-            Assert.Equal(347037536032162506L, BossRushPolicy.BossNugget(5));
+            Assert.Equal(347037536032162506L, BossRushPolicy.BossNugget(2));
+            Assert.Equal(4088593489119459626L, BossRushPolicy.BossNugget(3));
+            Assert.Equal(4168046500656966451L, BossRushPolicy.BossNugget(4));
+            Assert.Equal(1895530167724632230L, BossRushPolicy.BossNugget(5));
             Assert.Equal(4566086479376758879L, BossRushPolicy.BossNugget(6));
             Assert.Equal(494262534656620643L, BossRushPolicy.BossNugget(7));
             for (int index = 1; index < expected.Length; ++index)
@@ -64,9 +74,12 @@ namespace CrucibleRestorationTests
                 Assert.NotEqual(0L, BossRushPolicy.BossNugget(from + 1));
             }
 
-            // Plagued Darak (4) transitions directly to Riven Twins (5) on the same BossChunk.
-            Assert.Equal(4088593489119459626L, BossRushPolicy.Room(4).Nugget);
-            Assert.Equal(347037536032162506L, BossRushPolicy.Room(5).Nugget);
+            // Riven Twins (2) transitions directly to Sewer Darak (3), and Lost Huntress (4) to Caretaker + Tusk (5).
+            Assert.Equal(347037536032162506L, BossRushPolicy.Room(2).Nugget);
+            Assert.Equal(4088593489119459626L, BossRushPolicy.Room(3).Nugget);
+            Assert.Equal(4168046500656966451L, BossRushPolicy.Room(4).Nugget);
+            Assert.Equal(1895530167724632230L, BossRushPolicy.Room(5).Nugget);
+            Assert.Equal(BossRushPolicy.Room(2).Chunk, BossRushPolicy.Room(3).Chunk);
             Assert.Equal(BossRushPolicy.Room(4).Chunk, BossRushPolicy.Room(5).Chunk);
         }
 

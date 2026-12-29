@@ -27,22 +27,30 @@ namespace CrucibleRestoration
         // exactly the same uncollected amounts as the original participants.
         private static EchoRecoveryState* Recovery(Frame frame, EcsAccess access, ulong createFor = 0)
         {
+            var initial = EchoRecoveryState.Create(createFor);
+            var data = (EchoRecoveryState*)TrialStorage(frame, access, createFor == 0 ? null : &initial);
+            return data != null && data->Owned ? data : null;
+        }
+
+        // Both playlists use the trial's 128-byte slot. Never initialize an
+        // occupied component. Each reader checks its own tag before use.
+        private static void* TrialStorage(Frame frame, EcsAccess access, void* initial = null)
+        {
             var entity = InfiniteDungeonAPI.StateEntity(frame);
             ulong* blocks = stackalloc ulong[8];
             if (!entity.IsValid || !TryGetComponentSetBlocks(frame, entity, blocks)) return null;
             int index = ResolveComponentIndex<EntityInstanceData128Component>(ref _instanceIndex);
             int type = ResolveComponentIndex<EntityInstanceDataTypeComponent>(ref _instanceTypeIndex);
             if ((uint)index >= 512 || (uint)type >= 512 || IsComponentBitSet(blocks, type) ||
-                !ComponentSizeMatches(Il2CppClassPointerStore<EntityInstanceData128Component>.NativeClassPtr,
-                    sizeof(EchoRecoveryState))) return null;
+                sizeof(RushGroundState) != 128 || sizeof(EchoRecoveryState) != 128 ||
+                !ComponentSizeMatches(Il2CppClassPointerStore<EntityInstanceData128Component>.NativeClassPtr, 128))
+                return null;
             if (!IsComponentBitSet(blocks, index))
             {
-                if (createFor == 0 || access != EcsAccess.Write || !frame.IsVerified) return null;
-                var initial = EchoRecoveryState.Create(createFor);
-                if (frame.Set(entity, index, &initial) != SetResult.ComponentAdded) return null;
+                if (initial == null || access != EcsAccess.Write || !frame.IsVerified) return null;
+                if (frame.Set(entity, index, initial) != SetResult.ComponentAdded) return null;
             }
-            var data = (EchoRecoveryState*)frame.GetPointer(entity, index, access);
-            return data != null && data->Owned ? data : null;
+            return frame.GetPointer(entity, index, access);
         }
 
         private static ulong RecoveryRun(Frame frame) =>
@@ -146,9 +154,11 @@ namespace CrucibleRestoration
                 int slot = FindCharacterSlot(roster, character);
                 bool cleared = info == RespawnInfo.RespawnAtCheckpoint && slot >= 0 && !roster[slot].IsInActiveRun;
                 var previous = slots[index];
-                if (cleared && roster[slot].ExperiencePoints != 0) slots[index].Amount = 0;
+                if (cleared && EchoBag.CanClearAmountOnRespawn(cleared, roster[slot].ExperiencePoints, previous.Phase))
+                    slots[index].Amount = 0;
                 slots[index].Respawn(cleared);
-                if (!cleared) ReleaseBoons(__0, run, previous);
+                if (EchoBag.ShouldReleaseBoonsAfterRespawn(previous, slots[index]))
+                    ReleaseBoons(__0, run, previous);
             }
             catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
         }
@@ -158,28 +168,69 @@ namespace CrucibleRestoration
             if (!RecoveryEnabled || !frame.IsVerified) return;
             var state = Recovery(frame, EcsAccess.Write);
             if (state == null || state->Run != InfiniteDungeonAPI.GetRunId(frame)) return;
+            ulong run = state->Run;
             var slots = EchoRecoveryState.Slots(ref *state);
             int index = EchoRecoveryState.Find(slots, character.Raw);
             if (index < 0) return;
             var pending = slots[index];
-            if (slots[index].Return(floor) != 0)
-                RestoreBoons(frame, state->Run, character, pending);
+            if (!pending.CanReturn(floor)) return;
+            if (pending.BoonOffset == 0)
+            {
+                slots[index].CompleteReturn(floor, boonsCommitted: true);
+                return;
+            }
+            // Validate destination and commit boon restoration BEFORE clearing
+            // BoonOffset or freeing the archive handle. If restore fails here,
+            // transition to PendingBoons so verified updates retry deterministically
+            // and never strand the player's boons or currency bag in AtCheckpoint.
+            if (!RestoreBoons(frame, run, character, pending))
+            {
+                var deferred = Recovery(frame, EcsAccess.Write);
+                if (deferred != null && deferred->Run == run)
+                {
+                    var deferredSlots = EchoRecoveryState.Slots(ref *deferred);
+                    int deferredIndex = EchoRecoveryState.Find(deferredSlots, character.Raw);
+                    if (deferredIndex >= 0 && deferredSlots[deferredIndex].BoonOffset == pending.BoonOffset)
+                    {
+                        if (deferredSlots[deferredIndex].MarkPendingBoons(floor))
+                            _logBuffer?.EnqueueWarning($"[echo-recovery] frame={frame.Number} floor={floor} deferred boons to PendingBoons");
+                    }
+                }
+                return;
+            }
+
+            var refreshed = Recovery(frame, EcsAccess.Write);
+            if (refreshed == null || refreshed->Run != run) return;
+            var refreshedSlots = EchoRecoveryState.Slots(ref *refreshed);
+            int refreshedIndex = EchoRecoveryState.Find(refreshedSlots, character.Raw);
+            if (refreshedIndex < 0 || refreshedSlots[refreshedIndex].BoonOffset != pending.BoonOffset) return;
+            int offset = refreshedSlots[refreshedIndex].CompleteReturn(floor, boonsCommitted: true);
+            if (offset != 0)
+                frame.HeapFree(new Ptr(offset));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixTrialRecoveryUpdate(Frame __0)
         {
             if (!_installed) return;
+            var breaker = _recoveryBreaker;
             try
             {
                 if (__0 == null || !__0.IsVerified) return;
-                var state = Recovery(__0, EcsAccess.Read);
-                if (state == null) return;
+                var state = (EchoRecoveryState*)TrialStorage(__0, EcsAccess.Read);
+                if (state == null || !state->Owned)
+                {
+                    if (!_config.HookBossRushCoop) return;
+                    breaker = _rescueBreaker;
+                    UpdateRushGround(__0, (RushGroundState*)state);
+                    return;
+                }
                 ulong run = RecoveryRun(__0);
                 if (run == 0 || state->Run != run)
                 {
                     var expired = *state;
-                    if (__0.Remove(InfiniteDungeonAPI.StateEntity(__0), _instanceIndex))
+                    int instanceIndex = System.Threading.Volatile.Read(ref _instanceIndex);
+                    if (instanceIndex >= 0 && __0.Remove(InfiniteDungeonAPI.StateEntity(__0), instanceIndex))
                         ReleaseAllBoons(__0, expired);
                     return;
                 }
@@ -204,6 +255,52 @@ namespace CrucibleRestoration
                         }
                         continue;
                     }
+                    if (bag.Phase == EchoBagPhase.PendingBoons)
+                    {
+                        if ((__0.Number % 30) != 0) continue;
+                        var progressPending = roster[slot];
+                        if (!progressPending.IsInActiveRun) continue;
+                        var heroPending = RuntimeCharacterDataAPI.GetCharacterHero(__0, owner);
+                        if (!TryReadHero(__0, heroPending, owner, out var pendingHero) || !pendingHero.Alive ||
+                            TeleportAPI.IsTeleportingOrAboutToTeleport(__0, pendingHero.Player)) continue;
+                        int currentFloor = progressPending.CompletedFloors + 1;
+                        bool archiveMissing = false;
+                        try { archiveMissing = FindBoons(__0, run, bag) == null; }
+                        catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
+                        bool restored = !archiveMissing && RestoreBoons(__0, run, owner, bag);
+                        var completed = Recovery(__0, EcsAccess.Write);
+                        if (completed == null || completed->Run != run) continue;
+                        var completedSlots = EchoRecoveryState.Slots(ref *completed);
+                        int completedIndex = EchoRecoveryState.Find(completedSlots, owner.Raw);
+                        if (completedIndex < 0 || completedSlots[completedIndex].BoonOffset != bag.BoonOffset) continue;
+                        if (archiveMissing || restored)
+                        {
+                            int freed = completedSlots[completedIndex].CompletePendingBoons(currentFloor, boonsCommitted: true);
+                            if (freed != 0 && !archiveMissing)
+                            {
+                                try { __0.HeapFree(new Ptr(freed)); }
+                                catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
+                            }
+                            if (archiveMissing)
+                                _logBuffer?.EnqueueWarning($"[echo-recovery] frame={__0.Number} pending boon archive missing; unlocked bag floor={bag.Floor}");
+                        }
+                        else
+                        {
+                            int freed = completedSlots[completedIndex].RecordPendingBoonFailure(currentFloor, out bool exhausted);
+                            if (exhausted)
+                            {
+                                if (freed != 0)
+                                {
+                                    var expiredBag = bag;
+                                    expiredBag.BoonOffset = freed;
+                                    try { ReleaseBoons(__0, run, expiredBag); }
+                                    catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
+                                }
+                                _logBuffer?.EnqueueWarning($"[echo-recovery] frame={__0.Number} pending boons exhausted after {EchoBag.MaxPendingBoonAttempts} attempts; unlocked bag floor={bag.Floor}");
+                            }
+                        }
+                        continue;
+                    }
                     if (bag.Phase != EchoBagPhase.Returned) continue;
                     var progress = roster[slot];
                     if (!progress.IsInActiveRun || progress.CompletedFloors != bag.Floor - 1) continue;
@@ -225,7 +322,7 @@ namespace CrucibleRestoration
                     _logBuffer?.EnqueueInfo($"[echo-bag] frame={__0.Number} floor={bag.Floor} returned={bag.Amount}");
                 }
             }
-            catch (Exception ex) { RecordHookFailure(_recoveryBreaker, ex); }
+            catch (Exception ex) { RecordHookFailure(breaker, ex); }
         }
 
         // Unity runs on the main thread. This view never authorizes a pickup.

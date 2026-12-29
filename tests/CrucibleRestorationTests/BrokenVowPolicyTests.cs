@@ -9,6 +9,8 @@ namespace CrucibleRestorationTests
 {
     public sealed class BrokenVowPolicyTests
     {
+        private static readonly decimal KnightScale = RoundToFp(.80m);
+
         [Theory]
         [InlineData(true, true, false, false, true, false, true)]
         [InlineData(true, true, false, false, false, true, true)]
@@ -39,10 +41,12 @@ namespace CrucibleRestorationTests
             Commit(second);
             committed.AddRange(second);
 
-            UndoCommitted(committed);
+            var errors = new List<(int Index, Type ErrorType)>();
+            UndoCommitted(committed, (idx, ex) => errors.Add((idx, ex.GetType())));
             Assert.Empty(committed);
-            UndoCommitted(committed);
+            UndoCommitted(committed, (idx, ex) => errors.Add((idx, ex.GetType())));
             Assert.Equal(new[] { 1, 2, 3, -3, -2, -1 }, trace);
+            Assert.Equal(new[] { (1, typeof(ObjectDisposedException)) }, errors);
         }
 
         [Fact]
@@ -116,7 +120,7 @@ namespace CrucibleRestorationTests
         [InlineData(2, 6554, 6554)]
         [InlineData(3, 13107, 9830)]
         [InlineData(4, 19661, 13107)]
-        public void BodyMatchesDismountedKnightPlusOneQuarterWithNativePartyScaling(
+        public void BodyMatchesEightyPercentOfDismountedKnightWithNativePartyScaling(
             int players, long damageBonus, long buildupBonus)
         {
             // Shared enemyAffixBoss plus each NPC's own additive affix, before native rounding.
@@ -124,30 +128,30 @@ namespace CrucibleRestorationTests
             decimal damage = 60m * Multiplier(damageBonus);
             decimal buildup = Multiplier(buildupBonus);
             decimal bossDamage = 26214m / 65536m;
-            Assert.Equal(14m * health * 1.25m, Apply(BodyHealth, health, 3m + 3m));
-            Assert.Equal((1m + bossDamage + 2m) * damage * 1.25m, Apply(BodyDamage, damage, bossDamage));
-            Assert.Equal(5m * buildup * 1.25m, Apply(BodyBuildup, buildup, 2m));
+            Assert.Equal(14m * health * KnightScale, Apply(BodyHealth, health, 3m + 3m));
+            Assert.Equal((1m + bossDamage + 2m) * damage * KnightScale, Apply(BodyDamage, damage, bossDamage));
+            Assert.Equal(5m * buildup * KnightScale, Apply(BodyBuildup, buildup, 2m));
         }
 
         [Fact]
         public void BodyMatchesMediumPoiseAttackAndScalesDefenseIncludingHardMode()
         {
-            Assert.Equal(3.25m * 1.25m, Apply(BodyPoiseDamage, 2.25m));
-            Assert.Equal(5m * 1.25m, Apply(BodyPoiseDefense, 4m));
+            Assert.Equal(3.25m * KnightScale, Apply(BodyPoiseDamage, 2.25m));
+            Assert.Equal(5m * KnightScale, Apply(BodyPoiseDefense, 4m));
             decimal hardBonus = 39322m / 65536m;
-            Assert.Equal((5m + hardBonus) * 1.25m, Apply(BodyPoiseDefense, 4m + hardBonus));
+            Assert.Equal((5m + hardBonus) * KnightScale, Apply(BodyPoiseDefense, 4m + hardBonus));
             Assert.Equal(default(StatAdjustment), BodyStaggerTaken(hard: false));
-            Assert.Equal(1m - .30m * 1.25m, Apply(BodyStaggerTaken(hard: true), 1m));
+            Assert.Equal(1m - RoundToFp(.24m), Apply(BodyStaggerTaken(hard: true), 1m));
         }
 
         [Fact]
         public void BodyScalesSharedResistancesAndCancelsOnlyTheRisenInfectionPenalty()
         {
-            Assert.Equal(645m * 1.25m, Apply(BodyResistance, 645m)); // Armor at level 34
-            Assert.Equal(.5m * 1.25m, Apply(BodyResistance, .5m)); // Boss kickback resistance
-            Assert.Equal(.4m * 1.25m, Apply(BodyResistance, .4m)); // Block resistance
-            Assert.Equal(1.25m, Apply(BodyInfection, 1m, -.25m));
-            Assert.Equal(1.1m * 1.25m, Apply(BodyInfection, 1m, .1m - .25m));
+            Assert.Equal(645m * KnightScale, Apply(BodyResistance, 645m)); // Armor at level 34
+            Assert.Equal(.5m * KnightScale, Apply(BodyResistance, .5m)); // Boss kickback resistance
+            Assert.Equal(.4m * KnightScale, Apply(BodyResistance, .4m)); // Block resistance
+            Assert.Equal(KnightScale, Apply(BodyInfection, 1m, -.25m));
+            Assert.Equal(1.1m * KnightScale, Apply(BodyInfection, 1m, .1m - .25m));
         }
 
         [Fact]
@@ -181,36 +185,34 @@ namespace CrucibleRestorationTests
         }
 
         [Theory]
-        [InlineData(true, 1937790481213108903L, -214597907, true)]
-        [InlineData(false, 1937790481213108903L, -214597907, false)]
-        [InlineData(true, 1937790481213108903L, 1880105297, false)] // Horde shares the NPC.
-        [InlineData(true, 1937790481213108903L, 0, false)]
-        [InlineData(true, 895887519152665893L, -195804871, false)] // Original Warrick.
-        [InlineData(true, 895887519152665893L, -214597907, false)]
-        public void OnlyTheRushHuskGetsBossIdentityAndLosesTheOverheadBar(bool rush, long entity, int instance,
-            bool expected)
+        [InlineData(true, BossRushDonorPolicy.CaretakerEntityDataGuid, BossRushDonorPolicy.CaretakerInstanceId, (int)Role.Caretaker)]
+        [InlineData(true, BossRushDonorPolicy.TuskEntityDataGuid, BossRushDonorPolicy.TuskInstanceId, (int)Role.Tusk)]
+        [InlineData(false, BossRushDonorPolicy.CaretakerEntityDataGuid, BossRushDonorPolicy.CaretakerInstanceId, (int)Role.None)]
+        [InlineData(false, BossRushDonorPolicy.TuskEntityDataGuid, BossRushDonorPolicy.TuskInstanceId, (int)Role.None)]
+        [InlineData(true, BossRushDonorPolicy.CaretakerEntityDataGuid, -896656524, (int)Role.None)] // Overworld Caretaker
+        [InlineData(true, BossRushDonorPolicy.TuskEntityDataGuid, -1391898240, (int)Role.None)] // Overworld Tusk
+        [InlineData(true, BossRushDonorPolicy.CaretakerEntityDataGuid, 0, (int)Role.None)]
+        [InlineData(true, BossRushDonorPolicy.TuskEntityDataGuid, 0, (int)Role.None)]
+        [InlineData(true, 1937790481213108903L, -214597907, (int)Role.None)] // Retired Wallowing Husk
+        public void FloorFiveDonorCombatantsRequireBothBossRushAndDonorInstanceId(bool rush, long entity, int instance,
+            int expectedRole)
         {
             var role = ResolveCombatantRole(rush, entity, 0, instance);
-            Assert.Equal(expected ? Role.WallowingHusk : Role.None, role);
-            Assert.Equal(role, ResolveCombatantRole(rush, entity, 3633585013080655457L, instance));
-            Assert.Equal(expected, ShouldTreatAsBoss(rush, role));
-            Assert.Equal(expected, ShouldSuppressOverheadHealthBar(rush, role, replacementBarShown: false));
-            Assert.Equal(expected, ShouldSuppressOverheadHealthBar(rush, role, replacementBarShown: true));
+            Assert.Equal((Role)expectedRole, role);
             Assert.False(IsBrokenVowCombatant(role));
-            Assert.False(ShouldPromoteMinionAsBossProxy(rush, role));
-            Assert.False(ShouldSuppressExecutionerDeathKill(rush, role));
+            Assert.False(ShouldTreatAsBoss(rush, role));
+            Assert.False(ShouldSuppressOverheadHealthBar(rush, role, replacementBarShown: false));
+            Assert.False(ShouldSuppressOverheadHealthBar(rush, role, replacementBarShown: true));
         }
 
         [Theory]
-        [InlineData(true, (int)Role.Executioner, true, false, true)]
-        [InlineData(true, (int)Role.BulwarkShield, false, true, true)]
-        [InlineData(true, (int)Role.None, false, false, false)]
-        [InlineData(false, (int)Role.Executioner, false, false, false)]
-        [InlineData(false, (int)Role.BulwarkShield, false, false, false)]
-        public void DeathSuppressionAndMinionProxyAreScopedToDifferentRoles(bool rush, int role, bool suppressKill, bool promote, bool boss)
+        [InlineData(true, (int)Role.Executioner, true)]
+        [InlineData(true, (int)Role.BulwarkShield, true)]
+        [InlineData(true, (int)Role.None, false)]
+        [InlineData(false, (int)Role.Executioner, false)]
+        [InlineData(false, (int)Role.BulwarkShield, false)]
+        public void BrokenVowBossIdentityAndOverheadBarSuppressionAreScopedToBossRush(bool rush, int role, bool boss)
         {
-            Assert.Equal(suppressKill, ShouldSuppressExecutionerDeathKill(rush, (Role)role));
-            Assert.Equal(promote, ShouldPromoteMinionAsBossProxy(rush, (Role)role));
             Assert.Equal(boss, ShouldTreatAsBoss(rush, (Role)role));
             Assert.Equal(boss, rush && IsBrokenVowCombatant((Role)role));
             Assert.Equal(boss, ShouldSuppressOverheadHealthBar(rush, (Role)role, replacementBarShown: true));
@@ -218,19 +220,161 @@ namespace CrucibleRestorationTests
         }
 
         [Theory]
-        [InlineData(true, 7, BossRushPolicy.BossChunk, true, true)]
-        [InlineData(true, 7, BossRushPolicy.BossChunk, false, false)]
-        [InlineData(true, 6, BossRushPolicy.BossChunk, true, false)]
-        [InlineData(true, 8, BossRushPolicy.BossChunk, true, false)]
-        [InlineData(true, -1, BossRushPolicy.BossChunk, true, false)]
-        [InlineData(true, 7, 0L, true, false)]
-        [InlineData(false, 7, BossRushPolicy.BossChunk, true, false)]
-        public void OnlyAnAliveRoomSevenShieldHoldsBossRushClear(bool rush, int room, long chunk, bool alive, bool hold) =>
-            Assert.Equal(hold, ShouldHoldRoomClearForShield(rush, room, chunk, alive));
+        [InlineData(true, (int)Role.Executioner, false, false, false, true, true)]
+        [InlineData(true, (int)Role.Executioner, false, true, false, true, false)]
+        [InlineData(true, (int)Role.Executioner, false, false, true, true, false)]
+        [InlineData(true, (int)Role.Executioner, false, false, false, false, false)]
+        [InlineData(true, (int)Role.Executioner, true, true, false, true, false)]
+        [InlineData(true, (int)Role.BulwarkShield, true, false, false, true, true)]
+        [InlineData(true, (int)Role.BulwarkShield, true, true, false, true, false)]
+        [InlineData(true, (int)Role.Caretaker, true, false, false, true, true)]
+        [InlineData(true, (int)Role.Caretaker, false, false, false, true, false)]
+        [InlineData(true, (int)Role.Tusk, true, false, false, true, true)]
+        [InlineData(true, (int)Role.Tusk, false, false, false, true, false)]
+        [InlineData(false, (int)Role.Executioner, false, false, false, true, false)]
+        [InlineData(true, (int)Role.None, false, false, false, true, false)]
+        [InlineData(true, (int)Role.None, true, false, false, true, true)]
+        public void OverheadBarFallbackRestoresLiveExecutionerOnlyWithoutReplacementOrCinematic(
+            bool rush, int role, bool nativeResult, bool replacementShown, bool cinematic, bool alive, bool expected) =>
+            Assert.Equal(expected, ResolveOverheadHealthBar(rush, (Role)role, nativeResult, replacementShown, cinematic, alive));
+
+        [Theory]
+        [InlineData(100L, 100L, false)] // Same game instance (Session B already applied) -> keep assets.
+        [InlineData(100L, 0L, false)]   // Transient missing view game during replacement -> keep assets.
+        [InlineData(0L, 200L, false)]   // Unowned -> nothing to undo.
+        [InlineData(100L, 200L, true)]  // Owned by departing game A while view is on game B -> undo.
+        public void SessionReplacementOnlyUndoesAssetsOwnedByDepartingGame(long ownerGameId, long activeGameId, bool expectedUndo) =>
+            Assert.Equal(expectedUndo, ShouldUndoOnSessionReplacement(ownerGameId, activeGameId));
+
+        [Fact]
+        public void SessionReplacementInOnInitUndoesSessionABeforeSessionBAndSurvivesLateViewCallback()
+        {
+            var ledger = new ContentLedger();
+            var assetA = new IntPtr(0x1001);
+            var assetB = new IntPtr(0x1001); // Reused asset pointer across realms
+            int value = 0;
+            int undoCallsA = 0;
+            int undoCallsB = 0;
+
+            // Session A commits
+            Assert.True(ledger.PrepareForSession(100L));
+            ledger.CommitBatch(
+                new List<(Action, Action)> { (() => value = 1, () => { undoCallsA++; value = 0; }) },
+                new List<IntPtr> { assetA },
+                ownerSessionId: 100L);
+            Assert.Equal(1, value);
+            Assert.Equal(100L, ledger.OwnerSessionId);
+            Assert.True(ledger.HasApplied(assetA));
+
+            // Session B starts OnInit BEFORE the main-thread view callback fires:
+            // PrepareForSession must undo Session A first so Session B stages & commits cleanly.
+            Assert.True(ledger.PrepareForSession(200L));
+            Assert.Equal(0, value);
+            Assert.Equal(1, undoCallsA);
+            Assert.False(ledger.HasApplied(assetB));
+
+            ledger.CommitBatch(
+                new List<(Action, Action)> { (() => value = 2, () => { undoCallsB++; value = 0; }) },
+                new List<IntPtr> { assetB },
+                ownerSessionId: 200L);
+            Assert.Equal(2, value);
+            Assert.Equal(200L, ledger.OwnerSessionId);
+
+            // Late main-thread replacement callback arrives observing ptrA -> ptrB:
+            // Must NOT undo Session B's already-applied edits.
+            Assert.True(ledger.UndoIfNotOwnedBy(200L));
+            Assert.Equal(2, value);
+            Assert.Equal(0, undoCallsB);
+            Assert.Equal(200L, ledger.OwnerSessionId);
+
+            // Menu exit (UndoAll) cleanly reverts Session B.
+            Assert.True(ledger.UndoAll());
+            Assert.Equal(0, value);
+            Assert.Equal(1, undoCallsB);
+            Assert.Equal(0L, ledger.OwnerSessionId);
+        }
+
+        [Fact]
+        public void FailedLiveUndoRetainsEditBlocksNewTransactionsAndRecoversOnRetry()
+        {
+            var ledger = new ContentLedger();
+            var asset = new IntPtr(0x2001);
+            bool failUndo = true;
+            int fieldA = 0, fieldB = 0;
+            var errors = new List<Type>();
+
+            ledger.CommitBatch(
+                new List<(Action, Action)>
+                {
+                    (() => fieldA = 10, () => fieldA = 0),
+                    (() => fieldB = 20, () =>
+                    {
+                        if (failUndo) throw new InvalidOperationException("transient live undo failure");
+                        fieldB = 0;
+                    })
+                },
+                new List<IntPtr> { asset },
+                ownerSessionId: 100L);
+
+            // First teardown fails on fieldB (live error, not disposed) but still restores fieldA.
+            Assert.False(ledger.UndoAll((_, ex) => errors.Add(ex.GetType())));
+            Assert.Equal(0, fieldA);
+            Assert.Equal(20, fieldB);
+            Assert.True(ledger.IsDirty);
+            Assert.Equal(1, ledger.PendingUndoCount);
+            Assert.Single(errors, typeof(InvalidOperationException));
+
+            // Starting a new session while dirty retries undo; still failing blocks commit.
+            Assert.False(ledger.PrepareForSession(200L));
+            Assert.Throws<InvalidOperationException>(() =>
+                ledger.CommitBatch(new List<(Action, Action)>(), new List<IntPtr>(), 200L));
+
+            // Once the transient condition clears, PrepareForSession completes the retained undo cleanly.
+            failUndo = false;
+            Assert.True(ledger.PrepareForSession(200L));
+            Assert.Equal(0, fieldB);
+            Assert.False(ledger.IsDirty);
+            Assert.Equal(0, ledger.PendingUndoCount);
+            Assert.False(ledger.HasApplied(asset));
+        }
+
+        [Fact]
+        public void FailedPartialCommitRollbackRetainsLiveUndoEntriesAndBlocksSubsequentCommit()
+        {
+            var ledger = new ContentLedger();
+            bool failRollback = true;
+            int state = 0;
+
+            var edits = new List<(Action, Action)>
+            {
+                (() => state = 1, () =>
+                {
+                    if (failRollback) throw new InvalidOperationException("rollback failed");
+                    state = 0;
+                }),
+                (() => throw new InvalidOperationException("apply failed"), () => { })
+            };
+
+            Assert.Throws<AggregateException>(() =>
+                ledger.CommitBatch(edits, new List<IntPtr> { new IntPtr(0x3001) }, ownerSessionId: 300L));
+            Assert.Equal(1, state);
+            Assert.True(ledger.IsDirty);
+            Assert.Equal(1, ledger.PendingUndoCount);
+            Assert.Throws<InvalidOperationException>(() =>
+                ledger.CommitBatch(new List<(Action, Action)>(), new List<IntPtr>(), 300L));
+
+            failRollback = false;
+            Assert.True(ledger.UndoAll());
+            Assert.Equal(0, state);
+            Assert.False(ledger.IsDirty);
+            Assert.Equal(0, ledger.PendingUndoCount);
+        }
 
         private static decimal Apply(StatAdjustment change, decimal value, decimal percentage = 0m) =>
             (value + change.BaseRaw / 65536m) * (Multiplier(change.PercentageRaw) + percentage) *
             Multiplier(change.CompoundRaw);
+
+        private static decimal RoundToFp(decimal value) => Math.Round(value * 65536m) / 65536m;
 
         private static decimal Multiplier(long delta) => 1m + delta / 65536m;
     }

@@ -62,6 +62,24 @@ namespace CrucibleRestorationTests
         }
 
         [Fact]
+        public void AltarDiagnosticsKeyByRawEntityHeroVersionAndDeduplicateAllowedAndStep()
+        {
+            var tracker = new SessionLifecycleTracker();
+            tracker.EnterRealm();
+            const long statueV1 = (1L << 32) | 17L;
+            const long statueV2 = (2L << 32) | 17L;
+            const long heroV1 = (1L << 32) | 1L;
+            const long heroV2 = (2L << 32) | 1L;
+
+            Assert.True(tracker.TryReportAltarCheck(statueV1, true, 0, false, heroV1, allowed: true, step: QuestGateEvaluator.Step011Unlock1stTrial));
+            Assert.False(tracker.TryReportAltarCheck(statueV1, true, 0, false, heroV1, allowed: true, step: QuestGateEvaluator.Step011Unlock1stTrial));
+            Assert.True(tracker.TryReportAltarCheck(statueV2, true, 0, false, heroV1, allowed: true, step: QuestGateEvaluator.Step011Unlock1stTrial));
+            Assert.True(tracker.TryReportAltarCheck(statueV1, true, 0, false, heroV2, allowed: true, step: QuestGateEvaluator.Step011Unlock1stTrial));
+            Assert.True(tracker.TryReportAltarCheck(statueV1, true, 0, false, heroV1, allowed: false, step: QuestGateEvaluator.Step011Unlock1stTrial));
+            Assert.True(tracker.TryReportAltarCheck(statueV1, true, 0, false, heroV1, allowed: true, step: QuestGateEvaluator.Step012Unlock2ndTrial));
+        }
+
+        [Fact]
         public void BaselineOfferingIsCommonTierLevelOne()
         {
             Assert.Equal(EchoTrialPolicy.CrucibleOfferingCommonGuid, DirectSacrificePolicy.BaselineOfferingGuid);

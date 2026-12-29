@@ -175,6 +175,11 @@ namespace CrucibleRestoration.Diagnostics
 
         private void CompareHeader(StringBuilder result, string tag, string label)
         {
+            if (_left.HasConflict(tag) || _right.HasConflict(tag))
+            {
+                result.AppendLine(label + "记录相互矛盾。");
+                return;
+            }
             string a = _left.Find(tag), b = _right.Find(tag);
             if (a.Length == 0 || b.Length == 0)
                 result.AppendLine(label + "信息缺失。");

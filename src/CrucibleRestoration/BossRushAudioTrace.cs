@@ -16,17 +16,38 @@ namespace CrucibleRestoration
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int EnqueueNative(nint playlist, uint node);
 
+        private sealed class HookEntry<T> where T : Delegate
+        {
+            internal readonly NativeHook<T> Hook;
+            internal readonly nint Address;
+            internal readonly nint Detour;
+            internal readonly nint TrampolineHandle;
+            internal readonly T Trampoline;
+
+            internal HookEntry(NativeHook<T> hook, nint address, nint detour)
+            {
+                Hook = hook;
+                Address = address;
+                Detour = detour;
+                TrampolineHandle = hook != null ? hook.TrampolineHandle : IntPtr.Zero;
+                Trampoline = hook?.Trampoline;
+            }
+
+            internal bool HasValidTrampoline =>
+                Trampoline != null &&
+                BossRushAudioPolicy.IsValidTrampoline(TrampolineHandle, Address, Detour);
+        }
+
         private static readonly ResolveNative ResolveCallback = Resolve;
         private static readonly OpenNative OpenCallback = Open;
         private static readonly EnqueueNative EnqueueCallback = Enqueue;
-        private static NativeHook<ResolveNative> _resolve;
-        private static NativeHook<OpenNative> _open;
-        private static NativeHook<EnqueueNative> _enqueue;
+        private static HookEntry<ResolveNative> _resolve;
+        private static HookEntry<OpenNative> _open;
+        private static HookEntry<EnqueueNative> _enqueue;
         private static volatile BossRushAudioPolicy _policy;
-        private static int _inFlight, _faults;
-        private static volatile bool _detaching;
+        private static int _inFlight, _faults, _detachingFlag;
         internal static int TakeFaults() => Interlocked.Exchange(ref _faults, 0);
-        [ThreadStatic] private static BossRushAudioTracePolicy.Pending _pending;
+        [ThreadStatic] private static BossRushAudioTracePolicy.ThreadState _threadState;
 
         // Diagnostic hooks are optional. Do not undo the playback guard if one is unavailable.
         internal static void Install(BossRushAudioPolicy policy, ReadOnlySpan<byte> game,
@@ -39,80 +60,135 @@ namespace CrucibleRestoration
                     log.EnqueueWarning("[boss-audio] trace unavailable, unsupported event path");
                     return;
                 }
-                Attach(ref _resolve, address + BossRushAudioPolicy.ResolveRva, ResolveCallback);
-                Attach(ref _open, address + BossRushAudioPolicy.OpenRva, OpenCallback);
-                Attach(ref _enqueue, address + BossRushAudioPolicy.EnqueueRva, EnqueueCallback);
+                Attach(ref _resolve, address + BossRushAudioPolicy.ResolveRva, ResolveCallback, "resolve", log);
+                Attach(ref _open, address + BossRushAudioPolicy.OpenRva, OpenCallback, "open", log);
+                Attach(ref _enqueue, address + BossRushAudioPolicy.EnqueueRva, EnqueueCallback, "enqueue", log);
                 _policy = policy;
                 log.EnqueueInfo("[boss-audio] trace ready source=dynamic-sequence");
             }
             catch (Exception ex)
             {
-                Shutdown();
+                Shutdown(log);
                 log.EnqueueWarning($"[boss-audio] trace unavailable ({ex.GetType().Name})");
             }
         }
 
-        private static void Attach<T>(ref NativeHook<T> hook, nint address, T callback) where T : Delegate
+        private static void Attach<T>(ref HookEntry<T> slot, nint address, T callback,
+            string name, DiagnosticLogBuffer log) where T : Delegate
         {
             nint detour = Marshal.GetFunctionPointerForDelegate(callback);
-            hook = new NativeHook<T>(address, detour);
+            var hook = new NativeHook<T>(address, detour);
             hook.Attach();
-            nint original = hook.TrampolineHandle;
-            if (!hook.IsHooked || original == 0 || original == address || original == detour || hook.Trampoline == null)
-                throw new InvalidOperationException();
+            var attached = new HookEntry<T>(hook, address, detour);
+            if (!hook.IsHooked || !attached.HasValidTrampoline)
+            {
+                if (hook.IsHooked)
+                {
+                    bool detached = false;
+                    try
+                    {
+                        hook.Detach();
+                        detached = !hook.IsHooked;
+                    }
+                    catch (Exception ex)
+                    {
+                        log?.EnqueueWarning($"[boss-audio] trace invalid-trampoline detach failed for {name} ({ex.GetType().Name})");
+                    }
+                    if (!detached)
+                    {
+                        // Retain handle in slot so Shutdown() can still manage/retry detach.
+                        // TryEnter checks HasValidTrampoline and never dereferences an invalid trampoline.
+                        Volatile.Write(ref slot, attached);
+                        log?.EnqueueWarning($"[boss-audio] trace retaining invalid-trampoline hook handle for {name}");
+                    }
+                }
+                throw new InvalidOperationException("Invalid trace hook trampoline.");
+            }
+            Volatile.Write(ref slot, attached);
+        }
+
+        private static bool TryEnter<T>(ref HookEntry<T> slot, out T original) where T : Delegate
+        {
+            original = null;
+            if (Volatile.Read(ref _detachingFlag) != 0) return false;
+            Interlocked.Increment(ref _inFlight);
+            if (Volatile.Read(ref _detachingFlag) != 0)
+            {
+                Interlocked.Decrement(ref _inFlight);
+                return false;
+            }
+            var entry = Volatile.Read(ref slot);
+            if (entry == null || !entry.HasValidTrampoline)
+            {
+                Interlocked.Decrement(ref _inFlight);
+                return false;
+            }
+            original = entry.Trampoline;
+            return true;
         }
 
         private static uint Resolve(uint eventId, nint arguments, uint count)
         {
-            Interlocked.Increment(ref _inFlight);
+            if (!TryEnter(ref _resolve, out var original)) return 0;
             uint node = 0;
+            bool resolveEntered = false;
+            BossRushAudioTracePolicy.ThreadState.ResolveFrame frame = default;
             try
             {
-                _pending = default;
-                var run = _policy?.Current;
-                var original = _detaching ? null : _resolve?.Trampoline;
-                if (original == null) return 0;
+                var policy = _policy;
+                if (policy == null) return original(eventId, arguments, count);
+                var run = policy.Current;
+                frame = _threadState.EnterResolve(Environment.TickCount64);
+                resolveEntered = true;
                 node = original(eventId, arguments, count);
-                if (run != null && node != 0 && eventId != 0)
-                    _pending = new BossRushAudioTracePolicy.Pending(run, eventId, node, Environment.TickCount64);
+                _threadState.ExitResolve(in frame, run, eventId, node, Environment.TickCount64);
+                resolveEntered = false;
             }
             catch (Exception) { Interlocked.Increment(ref _faults); }
-            finally { Interlocked.Decrement(ref _inFlight); }
+            finally
+            {
+                if (resolveEntered) _threadState.AbortResolve(in frame, Environment.TickCount64);
+                Interlocked.Decrement(ref _inFlight);
+            }
             return node;
         }
 
         private static uint Open(ulong gameObject, uint flags, nint callback, nint cookie, int type)
         {
-            Interlocked.Increment(ref _inFlight);
+            if (!TryEnter(ref _open, out var original)) return 0;
             uint id = 0;
+            bool openEntered = false;
+            BossRushAudioTracePolicy.ThreadState.OpenFrame frame = default;
             try
             {
-                var pending = _pending;
-                _pending = default;
-                var original = _detaching ? null : _open?.Trampoline;
-                if (original == null) return 0;
+                var policy = _policy;
+                if (policy == null) return original(gameObject, flags, callback, cookie, type);
+                frame = _threadState.EnterOpen();
+                openEntered = true;
                 id = original(gameObject, flags, callback, cookie, type);
-                pending.Open(id);
-                _pending = pending;
+                _threadState.ExitOpen(in frame, id);
+                openEntered = false;
             }
             catch (Exception) { Interlocked.Increment(ref _faults); }
-            finally { Interlocked.Decrement(ref _inFlight); }
+            finally
+            {
+                if (openEntered) _threadState.AbortOpen();
+                Interlocked.Decrement(ref _inFlight);
+            }
             return id;
         }
 
         private static int Enqueue(nint playlist, uint node)
         {
-            Interlocked.Increment(ref _inFlight);
+            if (!TryEnter(ref _enqueue, out var original)) return BossRushAudioPolicy.Failed;
             int result = BossRushAudioPolicy.Failed;
             try
             {
-                var pending = _pending;
-                _pending = default;
-                var original = _detaching ? null : _enqueue?.Trampoline;
-                if (original == null) return result;
-                result = original(playlist, node);
                 var policy = _policy;
-                if (result == 1 && playlist != 0 && policy != null)
+                if (policy == null) return original(playlist, node);
+                bool hasPending = _threadState.TryConsumeEnqueue(out var pending);
+                result = original(playlist, node);
+                if (hasPending && result == 1 && playlist != 0)
                     policy.Trace.Enqueued(ref pending, policy.Current, node, Environment.TickCount64);
             }
             catch (Exception) { Interlocked.Increment(ref _faults); }
@@ -120,19 +196,60 @@ namespace CrucibleRestoration
             return result;
         }
 
-        internal static void Shutdown()
+        internal static void Shutdown(DiagnosticLogBuffer log = null)
         {
             _policy = null;
-            _detaching = true;
-            if (Volatile.Read(ref _inFlight) != 0)
+            int detachingInt = Interlocked.Exchange(ref _detachingFlag, 1);
+            if (detachingInt != 0)
             {
-                // Leave installed detours as pass-through rather than freeing a live trampoline.
-                _detaching = false;
+                log?.EnqueueWarning("[boss-audio] trace detach deferred (already detaching); pass-through retained");
                 return;
             }
-            try { _enqueue?.Detach(); } catch { }
-            try { _open?.Detach(); } catch { }
-            try { _resolve?.Detach(); } catch { }
+            try
+            {
+                if (Volatile.Read(ref _inFlight) != 0)
+                {
+                    // Leave installed detours as pass-through rather than freeing a live trampoline.
+                    log?.EnqueueWarning("[boss-audio] trace detach deferred (in-flight callers); pass-through retained");
+                    return;
+                }
+                bool ok = true;
+                ok &= TryDetach(ref _enqueue, "enqueue", log);
+                ok &= TryDetach(ref _open, "open", log);
+                ok &= TryDetach(ref _resolve, "resolve", log);
+                if (!ok)
+                    log?.EnqueueWarning("[boss-audio] trace detach incomplete; valid hooks retained as pass-through");
+            }
+            finally
+            {
+                // Never strand detaching flag if Detach() throws or is deferred.
+                Volatile.Write(ref _detachingFlag, 0);
+            }
+        }
+
+        private static bool TryDetach<T>(ref HookEntry<T> slot, string name, DiagnosticLogBuffer log) where T : Delegate
+        {
+            var entry = Volatile.Read(ref slot);
+            if (entry == null) return true;
+            try
+            {
+                if (entry.Hook != null)
+                {
+                    entry.Hook.Detach();
+                    if (entry.Hook.IsHooked)
+                    {
+                        log?.EnqueueWarning($"[boss-audio] trace detach unconfirmed for {name}");
+                        return false;
+                    }
+                }
+                Volatile.Write(ref slot, null);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                log?.EnqueueWarning($"[boss-audio] trace detach failed for {name} ({ex.GetType().Name})");
+                return false;
+            }
         }
     }
 }

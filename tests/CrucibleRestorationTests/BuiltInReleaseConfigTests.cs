@@ -7,7 +7,7 @@ namespace CrucibleRestorationTests
     public sealed class BuiltInReleaseConfigTests
     {
         private const string ExpectedReleaseParityFlags =
-            "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1 modCap=4096";
+            "mp=1 t1=1 legacy=1 t2=1 reentry=1 food=1 noDebuff=1 atrium=1 blood=1 shop=1 bag=1 boons=1 story=1 directSacrifice=1 rushRoster=2 vowPct=80 modCap=4096";
 
         [Fact]
         public void DefaultAndNormalizedMatchExactV1ReleasePreset()

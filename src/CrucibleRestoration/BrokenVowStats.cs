@@ -14,20 +14,16 @@ namespace CrucibleRestoration
     {
         private static int _brokenVowNpcIndex = -1;
         private static int _brokenVowEntityIndex = -1;
-        private static int _brokenVowMinionIndex = -1;
         private static int _brokenVowStatsWarnings;
 
         private static void InstallBrokenVowStats(PatchOwner harmony)
         {
             VerifyBrokenVowSize<NpcComponent>();
             VerifyBrokenVowSize<EntityComponent>();
-            VerifyBrokenVowSize<MinionComponent>();
             VerifyBrokenVowSize<StatsComponent>();
-            VerifyBrokenVowSize<Damage>();
-            VerifyBrokenVowSize<DamageResponse>();
 
-            // OpenBeta 27544212 KB unique bodies: 0x85242C, 0xAD78D8, 0x147E628,
-            // 0x39123D4, 0x39122D0 and 0x3A3C634 respectively (resolved by reflection).
+            // OpenBeta 27544212 KB unique bodies: 0x85242C, 0xAD78D8, and 0x147E628 (resolved by reflection).
+            // Executioner death kills Bulwark and clears Room 7 natively per maintainer design decision.
             PatchRequired(harmony, typeof(StatsSystem), nameof(StatsSystem.ExtractStats),
                 new[] { typeof(Frame), typeof(EntityRef), typeof(SpecialStateComponent*), typeof(LevelComponent*),
                     typeof(StatsComponent*), typeof(AnonymousProxyTypeFlags) }, typeof(void), postfix: nameof(PostfixBrokenVowStats));
@@ -35,23 +31,12 @@ namespace CrucibleRestoration
                 typeof(bool), postfix: nameof(PostfixBossRushIsBoss));
             PatchRequired(harmony, typeof(NpcEntityData), nameof(NpcEntityData.ShouldShowHealthBar),
                 new[] { typeof(Frame), typeof(EntityRef) }, typeof(bool), postfix: nameof(PostfixBossRushOverheadBar));
-            PatchRequired(harmony, typeof(ExecutionerData), nameof(ExecutionerData.OnMinionSpawnedByAction),
-                new[] { typeof(Frame), typeof(EntityRef), typeof(EntityRef) }, typeof(void), postfix: nameof(PostfixExecutionerMinionSpawned));
-            PatchRequired(harmony, typeof(ExecutionerData), nameof(ExecutionerData.OnCharacterDied),
-                new[] { typeof(Frame), typeof(EntityRef), typeof(Damage).MakeByRefType(), typeof(DamageResponse).MakeByRefType() },
-                typeof(void), prefix: nameof(PrefixExecutionerDied));
-            // Hook UpdateActiveRun (void) rather than UpdateCheckFloorClear's ValueTuple<FP,int,int> sret return.
-            PatchRequired(harmony, typeof(InfiniteDungeonBossRushPlaylistRuleDirector),
-                nameof(InfiniteDungeonBossRushPlaylistRuleDirector.UpdateActiveRun),
-                new[] { typeof(Frame) }, typeof(void),
-                prefix: nameof(PrefixFloorClearHoldForShield), postfix: nameof(PostfixFloorClearHoldForShield));
         }
 
         private static void ResetBrokenVowStats()
         {
             Volatile.Write(ref _brokenVowNpcIndex, -1);
             Volatile.Write(ref _brokenVowEntityIndex, -1);
-            Volatile.Write(ref _brokenVowMinionIndex, -1);
             Volatile.Write(ref _brokenVowStatsWarnings, 0);
         }
 
@@ -92,11 +77,12 @@ namespace CrucibleRestoration
             // OpenBeta EntityDataRef stores an index. Resolve it before reading the asset GUID.
             var entityData = component->Data;
             long entityGuid = entityData.IsDefault ? 0 : entityData.Get(frame)?.Guid.Value ?? 0;
-            if (entityGuid == BossRushPolicy.HuskEntityDataGuid)
+            if (entityGuid == BossRushDonorPolicy.CaretakerEntityDataGuid ||
+                entityGuid == BossRushDonorPolicy.TuskEntityDataGuid)
             {
-                // Read this NPC's attachment, never the simulation-only spawner lookup.
-                var husk = AttachmentAPI.NpcData.GetNpcInstanceData(frame, entity);
-                return ResolveCombatantRole(true, entityGuid, 0, husk?.Guid ?? 0);
+                // Read this NPC's attachment so overworld Caretaker/Tusk are never matched.
+                var donor = AttachmentAPI.NpcData.GetNpcInstanceData(frame, entity);
+                return ResolveCombatantRole(true, entityGuid, 0, donor?.Guid ?? 0);
             }
             var direct = ResolveCombatantRole(true, entityGuid, 0, 0);
             if (direct != Role.None) return direct;
@@ -116,6 +102,11 @@ namespace CrucibleRestoration
             {
                 if (!IsBossRush(__0)) return;
                 var role = ResolveBossRushRole(__0, __1);
+                if (BossRushDonorPolicy.TryGetFloor5HealthCompoundRaw(true, role, out long hpCompoundRaw))
+                {
+                    __4->Add(__0, StatType.MaxHealth, StatModificationType.CompoundingPercentage, FP.FromRaw(hpCompoundRaw));
+                    return;
+                }
                 if (role == Role.BulwarkShield)
                 {
                     const StatModificationType compound = StatModificationType.CompoundingPercentage;
@@ -167,86 +158,28 @@ namespace CrucibleRestoration
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void PostfixBossRushOverheadBar(NpcEntityData __instance, Frame __0, EntityRef __1, ref bool __result)
         {
-            if (!_installed || !__result || !__1.IsValid) return;
+            if (!_installed || !__1.IsValid || __0 == null) return;
             try
             {
-                // The Husk already has a native boss bar. Only Broken Vow needs
-                // the overhead fallback until its replacement bar is drawn.
-                bool replacement = __1.Raw == Volatile.Read(ref _shownBody) || __1.Raw == Volatile.Read(ref _shownShield);
-                if (!replacement && __instance.Guid.Value != BossRushPolicy.HuskEntityDataGuid) return;
-                if (IsBossRush(__0) && ShouldSuppressOverheadHealthBar(true, ResolveBossRushRole(__0, __1), replacement))
-                    __result = false;
+                bool replacement = IsBrokenVowBarShown(__1.Raw);
+                long assetGuid = __instance != null ? __instance.Guid.Value : 0L;
+                // Executioner has IsBoss = true so native ShouldShowHealthBar returns false.
+                // Inspect false results strictly for Executioner assets when no replacement bar is shown.
+                if (!__result)
+                {
+                    if (assetGuid != EntityDataGuid || replacement) return;
+                }
+                else if (!replacement)
+                {
+                    return;
+                }
+                if (!IsBossRush(__0)) return;
+                var role = ResolveBossRushRole(__0, __1);
+                bool alive = !__result && role == Role.Executioner && ReadBrokenVowLiveHealth(__0, __1) is not null;
+                bool watchingCinematic = !__result && role == Role.Executioner && Volatile.Read(ref _hudWatchingCinematic);
+                __result = ResolveOverheadHealthBar(true, role, __result, replacement, watchingCinematic, alive);
             }
             catch (Exception ex) { ReportBrokenVowStatsError("overhead bar", ex); }
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void PostfixExecutionerMinionSpawned(Frame __0, EntityRef __2)
-        {
-            try
-            {
-                if (!IsBossRush(__0) || !ShouldPromoteMinionAsBossProxy(true, ResolveBossRushRole(__0, __2))) return;
-                var minion = (MinionComponent*)ReadStructComponent<MinionComponent>(__0, __2, ref _brokenVowMinionIndex, EcsAccess.Write);
-                if (minion == null) return;
-                minion->IsMainBossProxy = true;
-                minion->DisableAutoDespawn = true;
-            }
-            catch (Exception ex) { ReportBrokenVowStatsError("shield spawn", ex); }
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool PrefixExecutionerDied(Frame __0, EntityRef __1)
-        {
-            try
-            {
-                return !IsBossRush(__0) || !ShouldSuppressExecutionerDeathKill(true, ResolveBossRushRole(__0, __1));
-            }
-            catch (Exception ex) { ReportBrokenVowStatsError("executioner death", ex); return true; }
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void PrefixFloorClearHoldForShield(InfiniteDungeonBossRushPlaylistRuleDirector __instance, Frame __0)
-        {
-            try { UpdateBrokenVowFloorClear(__0, __instance, postfix: false); }
-            catch (Exception ex) { ReportBrokenVowStatsError("floor clear prefix", ex); }
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void PostfixFloorClearHoldForShield(InfiniteDungeonBossRushPlaylistRuleDirector __instance, Frame __0)
-        {
-            try { UpdateBrokenVowFloorClear(__0, __instance, postfix: true); }
-            catch (Exception ex) { ReportBrokenVowStatsError("floor clear postfix", ex); }
-        }
-
-        private static void UpdateBrokenVowFloorClear(Frame frame, InfiniteDungeonBasePlaylistRuleDirector director, bool postfix)
-        {
-            if (!_installed || director == null || frame == null || !frame.IsVerified ||
-                !IsBossRush(frame) || !director.IsDirectorActive(frame)) return;
-            var collection = frame.m_qtnVerifiedData?.CrucibleFloorClearDirectorState;
-            var ids = collection?.DirectorIds;
-            var states = collection?.States;
-            if (ids == null || states == null || ids.Count != states.Count) return;
-            long directorId = director.Id.Value;
-            for (int i = 0; i < ids.Count; i++)
-            {
-                if (ids[i].Value != directorId) continue;
-                var state = states[i];
-                long chunk = state.CurrentFloorChunkId.Value;
-                if (chunk != BossRushPolicy.BossChunk || (!postfix && state.FloorClearDelayTimer.RawValue < 0)) return;
-                // All seven fights reuse BossChunk. Don't inspect the final spawner in earlier fights.
-                int room = CurrentBossRoom(frame);
-                bool shieldAlive = room == BossRushHudPolicy.Room && TryFindAliveRoom7BulwarkShield(frame, out _, trace: postfix);
-                if (!ShouldHoldRoomClearForShield(true, room, chunk, shieldAlive)) return;
-
-                state.FloorClearDelayTimer = FP.FromRaw(-65536);
-                if (postfix)
-                {
-                    state.LivingEnemies = Math.Max(1, state.LivingEnemies);
-                    state.PeakRelevantEnemies = Math.Max(state.PeakRelevantEnemies, state.LivingEnemies);
-                }
-                states[i] = state;
-                return;
-            }
         }
 
         private static void ReportBrokenVowStatsError(string operation, Exception error)

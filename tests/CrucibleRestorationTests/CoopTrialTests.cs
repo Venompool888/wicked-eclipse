@@ -28,8 +28,46 @@ namespace CrucibleRestorationTests
             Assert.Equal(OpenEntryAction.Join, group.Plan(false, 0, TrialPhase.Locked));
         }
 
+        [Theory]
+        [InlineData(CoopTrialPolicy.FirstPlaylist, true)]
+        [InlineData(CoopTrialPolicy.FirstPlaylist, false)]
+        [InlineData(BossRushPolicy.Playlist, true)]
+        [InlineData(BossRushPolicy.Playlist, false)]
+        public void OfflineDiveDetachesOnlyTheStalePoolTarget(long source, bool allowMultiplayer)
+        {
+            var solo = EchoTrialPolicy.EvaluateGameplayOverrides(
+                SessionSafetySnapshot.FromFrame(true, 1, 1, false, false),
+                new EchoTrialConfig { AllowMultiplayer = allowMultiplayer });
+            const ulong pool = (1UL << 32) | 3712;
+            const long dive = CoopTrialPolicy.EnterRunAction;
+            Assert.False(solo.IsCoop);
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(solo, source, dive, pool, true));
+            Assert.True(CoopTrialPolicy.ShouldDetachDiveTarget(solo, source, dive, pool, false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(solo, source, dive, 0, false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(solo, source, dive + 1, pool, false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(solo, 0, dive, pool, false));
+            Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(solo, 99, dive, pool, false));
+        }
+
         [Fact]
-        public void MissingTargetsOnOtherTeleportsAndOutsideSharedTrialsStayNative()
+        public void OfflineDiveRequiresAnEnabledInRealmTrial()
+        {
+            var solo = SessionSafetySnapshot.FromFrame(true, 1, 1, false, false);
+            foreach (var config in new[]
+            {
+                new EchoTrialConfig { DisableContentInstancing = false },
+                new EchoTrialConfig { UnlockTrial1 = false, UnlockTrial2 = false }
+            })
+            {
+                var policy = EchoTrialPolicy.EvaluateGameplayOverrides(solo, config);
+                foreach (long source in new[] { CoopTrialPolicy.FirstPlaylist, BossRushPolicy.Playlist })
+                    Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(
+                        policy, source, CoopTrialPolicy.EnterRunAction, 1, false));
+            }
+        }
+
+        [Fact]
+        public void MissingTargetsOnOtherTeleportsAndInRejectedSessionsStayNative()
         {
             const long dive = 0x2DF35E8CD9769DB4;
             const long trial = 1485587607739743779L;
@@ -40,7 +78,9 @@ namespace CrucibleRestorationTests
             Assert.False(CoopTrialPolicy.ShouldDetachDiveTarget(shared, 99, dive, 1, false));
             foreach (var session in new[]
             {
-                SessionSafetySnapshot.FromFrame(true, 1, 1, false, false),
+                SessionSafetySnapshot.FromFrame(true, 0, 0, false, false),
+                SessionSafetySnapshot.FromFrame(true, 1, 1, false, true),
+                SessionSafetySnapshot.FromFrame(null, 1, 1, false, false),
                 SessionSafetySnapshot.FromFrame(false, 2, 2, true, false),
                 SessionSafetySnapshot.FromFrame(false, 2, 2, false, true)
             })

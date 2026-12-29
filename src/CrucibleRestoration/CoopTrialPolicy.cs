@@ -1,3 +1,5 @@
+using System;
+
 namespace CrucibleRestoration
 {
     // Quantum.InfiniteDungeonState, OpenBeta 27544212.
@@ -9,18 +11,24 @@ namespace CrucibleRestoration
     // while still in the pool waiting for the first room to load.
     internal struct OpenEntryRoster
     {
-        private bool _peerInRun, _progressed;
+        private bool _peerInRun, _livingPeer, _leavingFirstRoom;
         internal bool Participating { get; private set; }
         internal bool PeerStarted { get; private set; }
 
-        internal void Include(bool self, bool inRun, int completed, bool started)
+        internal void Include(bool self, bool inRun, int completed, bool started,
+            bool alive = true, bool changingFloor = false)
         {
             if (!inRun) return;
-            _progressed |= completed != 0;
+            _leavingFirstRoom |= completed != 0;
             if (self) Participating = true;
             else
             {
                 _peerInRun = true;
+                // A downed character can keep both native flags until respawn.
+                // That prevents a second Start, but cannot authorize a Join.
+                if (!alive) return;
+                _livingPeer = true;
+                _leavingFirstRoom |= changingFloor;
                 PeerStarted |= started;
             }
         }
@@ -28,9 +36,9 @@ namespace CrucibleRestoration
         internal OpenEntryAction Plan(bool transferring, int currentFloor, TrialPhase phase = TrialPhase.Open)
         {
             if (phase is not (TrialPhase.Open or TrialPhase.Locked) ||
-                _progressed || transferring || currentFloor > 0) return OpenEntryAction.Wait;
+                _leavingFirstRoom || transferring || currentFloor > 0) return OpenEntryAction.Wait;
             if (Participating) return OpenEntryAction.Retry;
-            if (_peerInRun) return OpenEntryAction.Join;
+            if (_peerInRun) return _livingPeer ? OpenEntryAction.Join : OpenEntryAction.Wait;
             return phase == TrialPhase.Open ? OpenEntryAction.Start : OpenEntryAction.Wait;
         }
     }
@@ -71,7 +79,7 @@ namespace CrucibleRestoration
         internal static bool ShouldDetachDiveTarget(PolicyDecision policy, long source, long action,
             ulong target, bool exists) =>
             action == EnterRunAction && target != 0 && !exists &&
-            policy.IsCoop && Supported(policy.Config, source);
+            policy.Config?.HookPoolDive == true && Supported(policy.Config, source);
 
         internal static bool UseFirstRoomGroup(PolicyDecision policy, long source, int activePlayers) =>
             policy.IsCoop && activePlayers > 1 && Supported(policy.Config, source);
@@ -84,8 +92,33 @@ namespace CrucibleRestoration
         internal static bool SkipPredictedPoolTrigger(PolicyDecision policy, bool verified, long source) =>
             policy.IsCoop && !verified && Supported(policy.Config, source);
 
-        internal static bool SkipPredictedRushTransfer(PolicyDecision policy, bool verified, long key, long source) =>
-            source == BossRushPolicy.Playlist && policy.IsCoop && !verified && Matches(policy.Config, key, source);
+        // A transfer can outlive the altar selection. The active playlist still
+        // owns the shared BossC node even if the selection has already cleared.
+        internal static bool SkipPredictedRushTransfer(PolicyDecision policy, bool verified, long source) =>
+            source == BossRushPolicy.Playlist && SkipPredictedPoolTrigger(policy, verified, source);
+
+        internal static bool ExecutePredictedRushTransferGuard(
+            PolicyDecision policy,
+            bool verified,
+            Func<long> readSource,
+            Action<Exception> onError = null)
+        {
+            if (verified || !policy.IsCoop || !BossRushPolicy.Enabled(policy.Config)) return true;
+            try
+            {
+                return !SkipPredictedRushTransfer(policy, verified, readSource());
+            }
+            catch (Exception ex)
+            {
+                // The diagnostics sink can be disposed independently of the
+                // frame. Its failure must not reach the native fall-through.
+                try { onError?.Invoke(ex); }
+                catch (Exception) { }
+                // A failed read during prediction cannot authorize a shared
+                // write. The verified replay always executes the native path.
+                return false;
+            }
+        }
 
         // The two legacy teleports call UpdateStreaming(forceNuggetUpdate: true)
         // even during prediction. Its payload requests belong to SharedVerifiedData.
@@ -93,6 +126,17 @@ namespace CrucibleRestoration
         // The source owns the shared payload even when the statue key is being reset.
         public static bool SkipPredictedStreaming(PolicyDecision policy, bool verified, bool forced, long source) =>
             forced && SkipPredictedPoolTrigger(policy, verified, source);
+
+        // Null leaves the interaction to the native pool.
+        internal static TrialCheck? CheckPoolAdmission(EchoTrialConfig config, int active, int connected,
+            TrialPhase phase, long source, long key)
+        {
+            long expected = Expected(config, key);
+            // The altar can clear during a queued dive. Its existing source
+            // still owns the pool until the route itself has been released.
+            if (expected == 0 && !Supported(config, source)) return null;
+            return CheckEntry(active, connected, phase, source, expected);
+        }
 
         public static TrialCheck CheckEntry(int active, int connected, TrialPhase phase, long source,
             long expected = FirstPlaylist)

@@ -71,6 +71,7 @@ namespace CrucibleRestoration
         // Publish a complete table once. No frame may see a partially validated
         // pointer or offset, even while another caller is preparing the hooks.
         private static readonly Lazy<PayloadMethods> Core = new(LoadPayloadMethods);
+        private static readonly Lazy<StreamingNodeLayout> NodeLayout = new(LoadNodeLayout);
         private static readonly Lazy<EntranceBindings> Entrance = new(() => new EntranceBindings());
         private static readonly Lazy<IntPtr> SetDirector = new(() => RequireMethod(
             "NativeMethodInfoPtr_SetDesiredDirectorsState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0"));
@@ -90,11 +91,11 @@ namespace CrucibleRestoration
             internal readonly IntPtr GetDesiredQuestState;
             internal readonly IntPtr GetDesiredAmbienceState;
             internal readonly IntPtr SetDesiredAmbienceState;
-            internal readonly StreamingNodeLayout Layout;
 
             internal EntranceBindings()
             {
                 _ = Core.Value;
+                _ = NodeLayout.Value;
                 GetDesiredActivityState = RequireMethod(
                     "NativeMethodInfoPtr_GetDesiredActivityState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
                 SetDesiredActivityState = RequireMethod(
@@ -105,12 +106,15 @@ namespace CrucibleRestoration
                     "NativeMethodInfoPtr_GetDesiredAmbienceState_Public_Static_Nullable_1_BasePayload_Frame_RuntimeStreamingNode_0");
                 SetDesiredAmbienceState = RequireMethod(
                     "NativeMethodInfoPtr_SetDesiredAmbienceState_Public_Static_Void_Frame_RuntimeStreamingNode_Nullable_1_BasePayload_0");
-
-                RuntimeHelpers.RunClassConstructor(typeof(StreamingNodeState).TypeHandle);
-                IntPtr klass = Il2CppClassPointerStore<StreamingNodeState>.NativeClassPtr;
-                Layout = new StreamingNodeLayout(klass == IntPtr.Zero ? -1 : ValueSize(klass),
-                    field => ReadUnboxedFieldOffset(klass, field));
             }
+        }
+
+        private static StreamingNodeLayout LoadNodeLayout()
+        {
+            RuntimeHelpers.RunClassConstructor(typeof(StreamingNodeState).TypeHandle);
+            IntPtr klass = Il2CppClassPointerStore<StreamingNodeState>.NativeClassPtr;
+            return new StreamingNodeLayout(klass == IntPtr.Zero ? -1 : ValueSize(klass),
+                field => ReadUnboxedFieldOffset(klass, field));
         }
 
         private static PayloadMethods LoadPayloadMethods()
@@ -151,6 +155,7 @@ namespace CrucibleRestoration
         {
             _ = Core.Value;
             _ = SetDirector.Value;
+            _ = NodeLayout.Value;
         }
 
         internal static void InitializeEntrance() => _ = Entrance.Value;
@@ -184,7 +189,7 @@ namespace CrucibleRestoration
         {
             snapshot = default;
             if (frame == null || node == null) return false;
-            var layout = Entrance.Value.Layout;
+            var layout = NodeLayout.Value;
 
             int index = StreamingNodeStateAPI.IndexOf(node.StorageRef);
             var states = frame.m_sharedVerifiedData?.StreamingNodes?.m_values;
@@ -263,6 +268,10 @@ namespace CrucibleRestoration
             WritePayload(Entrance.Value.SetDesiredActivityState, frame, node, StreamingPayloadArgument.Create(nuggetGuid, mask));
         }
 
+        private static int _rollbackFailures;
+        internal static int RollbackFailures => System.Threading.Volatile.Read(ref _rollbackFailures);
+        internal static Action<Exception, Exception> RollbackFailureHandler { get; set; }
+
         internal static void SelectDirectorNugget(Frame frame, RuntimeStreamingNode bucket, long nuggetGuid, ulong mask)
         {
             if (!frame.IsVerified || nuggetGuid == 0 || mask == 0)
@@ -279,12 +288,21 @@ namespace CrucibleRestoration
                 if (!TryReadPayload(Core.Value.GetDesiredDirectorsState, frame, bucket, out var actual) || !Matches(actual))
                     throw new InvalidOperationException("Boss Rush director payload readback failed.");
             }
-            catch
+            catch (Exception primary)
             {
                 // A native callback may fail after accepting the request. Preserve
-                // the prior optional mask, including a completely absent request.
-                WritePayload(SetDirector.Value, frame, bucket,
-                    present ? new StreamingPayloadArgument { HasValue = 1, Value = prior } : default);
+                // the prior optional mask without letting a rollback failure mask primary.
+                try
+                {
+                    WritePayload(SetDirector.Value, frame, bucket,
+                        present ? new StreamingPayloadArgument { HasValue = 1, Value = prior } : default);
+                }
+                catch (Exception rollbackEx)
+                {
+                    System.Threading.Interlocked.Increment(ref _rollbackFailures);
+                    try { primary.Data["DirectorPayloadRollbackError"] = rollbackEx.GetType().Name; } catch { }
+                    try { RollbackFailureHandler?.Invoke(primary, rollbackEx); } catch { }
+                }
                 throw;
             }
         }

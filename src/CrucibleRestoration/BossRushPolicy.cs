@@ -15,17 +15,17 @@ namespace CrucibleRestoration
         internal const long EntranceChunk = 2273908412218907354L;
         internal const long ReturnPoint = 641656453459156268L; // Nearest spawn to bowl two in this build.
         internal const int LastRoom = 8;
-        internal const long HuskEntityDataGuid = 1937790481213108903L;
+        internal const int RosterRevision = 2;
 
         internal static long BossNugget(int index) => index switch
         {
             1 => 738488087421578882L,  // Warrick
-            2 => 4168046500656966451L, // Wallowing Husk (bloatedWarrickBossFight)
-            3 => 1895530167724632230L, // Darak
-            4 => 4088593489119459626L, // Plagued Darak
-            5 => 347037536032162506L,  // Riven Twins
+            2 => 347037536032162506L,  // Riven Twins
+            3 => 4088593489119459626L, // Sewer Darak (plaguedDarakBossFight, native P1->P2)
+            4 => 4168046500656966451L, // Lost Huntress (Plague Bear) on Donor A
+            5 => 1895530167724632230L, // Caretaker + Tusk on Donor B
             6 => 4566086479376758879L, // Mounted Echo Knight, including the native dismount
-            7 => 494262534656620643L,  // Executioner
+            7 => 494262534656620643L,  // Broken Vow (Executioner)
             _ => 0
         };
 
@@ -51,17 +51,36 @@ namespace CrucibleRestoration
             _ => 0
         };
 
-        // NPC instance in each individual BossC encounter. The third statue's
-        // Horde variants use different instances even for the same NPC data.
+        // Primary NPC instance in each individual BossC encounter. Floor 5 also
+        // carries a deterministic secondary instance (Tusk) on Donor B.
         internal static int BossInstance(int index) => index switch
         {
-            1 => -195804871, 2 => -214597907, 3 => 92273670, 4 => 877923870,
-            5 => -151632346, 6 => 1078548516, 7 => -1736484318,
+            1 => -195804871, 2 => -151632346, 3 => 877923870, 4 => -214597907,
+            5 => 92273670, 6 => 1078548516, 7 => -1736484318,
             _ => 0
         };
 
+        internal static int SecondaryBossInstance(int index) =>
+            index == 5 ? BossRushDonorPolicy.TuskInstanceId : 0;
+
+        internal static bool MatchesBossInstance(int index, int instanceId) =>
+            instanceId != 0 && (BossInstance(index) == instanceId || SecondaryBossInstance(index) == instanceId);
+
+        internal static int FindBossFloor(int instanceId)
+        {
+            if (instanceId == 0) return 0;
+            for (int i = 1; i < LastRoom; i++)
+                if (MatchesBossInstance(i, instanceId)) return i;
+            return 0;
+        }
+
         internal static bool ValidDestination(int index, long floor, long chunk, long spawn) =>
             spawn != 0 && spawn == Spawn(index) && Room(index).Floor == floor && Room(index).Chunk == chunk;
+
+        // Check the generated contents separately from the destination. BossC
+        // reuses the same floor, chunk and spawn for seven different encounters.
+        internal static bool ValidGeneratedContent(int index, int count, long nugget) =>
+            count == 1 && nugget != 0 && Room(index).Nugget == nugget;
 
         // FindNextFloorForPosition probes the pool's target in the entrance
         // chunk (0). The later trigger resolves the first fight (1) separately.

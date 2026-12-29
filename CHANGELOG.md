@@ -1,5 +1,25 @@
 # Changelog
 
+## Crucible Restoration 2.0.0 — 2026-12-29
+
+### Darak and the new Boss Rush
+
+- [Darak’s second phase](docs/darak-dual-boss.md) now pits you against both halves in fight three and in the corresponding open-world encounters. After the upper half lands, you can target it separately. Parrying one half can stagger the other. Defeat both to win.
+- [Boss Rush](docs/boss-rush.md) now runs from Warrick through the Riven Twins, Sewer Darak, Lost Huntress, Caretaker & Tusk, Echo Knight, and Broken Vow & Bulwark. Fights one through five use the game’s story music. In fight five, both opponents must fall.
+- Broken Vow’s health, damage and resistance stats drop from 125% to **80% of the Echo Knight’s on-foot values**. **Defeating Broken Vow opens the reward room** even if Bulwark is still attached or alive. If Bulwark dies first, Broken Vow keeps fighting.
+- In co-op, the game rechecks who is still fighting before a teammate rejoins through the pool. Room transfers wait for the active party list. Darak’s split, landing and attacks now account for teammates rejoining mid-fight.
+
+**Upgrade** on every client. Move `EchoTrialRestoration.dll` and `DarakDualBoss.dll` out of `Mods/`, then replace `Mods/CrucibleRestoration.dll`. No configuration changes are required. See [quick install](INSTALL-QUICK.md) for the co-op checks.
+
+### 达拉克双首领与新版 Boss Rush
+
+- [达拉克第二形态](docs/darak-dual-boss.md)在第三战和大世界对应战斗中生效。残躯落地后可单独锁定，弹反一方有机会使另一方硬直。击败本体和残躯才能过关。
+- [Boss Rush](docs/boss-rush.md) 的七战顺序为沃里克、分裂双子、黑沟渠达拉克、失落女猎手、看守人与凶牙、回声骑士、背誓人与壁垒。前五战使用游戏内剧情战音乐。第五战需击败两名首领。
+- 背誓人本体的生命、伤害和抗性属性由步战回声骑士的 125% 下调至 **80%**。**击杀背誓人即可进入奖励房**，无论壁垒是否脱手或存活。若先击杀壁垒，背誓人会继续作战。
+- 联机重进时会再次检查场内队友的状态，换层前会等参战名单同步完成。改进了队友重连时达拉克的转阶段、落地和出招同步。
+
+**联机请全员升级**。将旧版 `EchoTrialRestoration.dll` 和 `DarakDualBoss.dll` 移出 `Mods/`，替换 `Mods/CrucibleRestoration.dll`。无需修改配置。核对构建与联机信息请见[快速安装](INSTALL-QUICK.zh-CN.md)。
+
 ## Crucible Restoration 1.1.0 — 2026-12-28
 
 ### Boss Rush

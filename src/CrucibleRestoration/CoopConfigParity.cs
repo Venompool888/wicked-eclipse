@@ -46,11 +46,12 @@ namespace CrucibleRestoration
 
         public static CoopConfigParityInfo Compute(EchoTrialConfig config) => ComputeFlags(config, null);
 
-        internal static CoopConfigParityInfo ComputeRuntime(EchoTrialConfig config, CoopRuntimeStatus runtime) =>
+        internal static CoopConfigParityInfo ComputeRuntime(EchoTrialConfig config, CoopRuntimeStatus runtime,
+            string darak = null) =>
             ComputeFlags(config, runtime ?? new CoopRuntimeStatus(config?.HeroModifierCap ?? ModifierCapPolicy.DefaultRaisedCap,
-                null, false, false));
+                null, false, false), darak);
 
-        private static CoopConfigParityInfo ComputeFlags(EchoTrialConfig config, CoopRuntimeStatus runtime)
+        private static CoopConfigParityInfo ComputeFlags(EchoTrialConfig config, CoopRuntimeStatus runtime, string darak = null)
         {
             var cfg = config ?? EchoTrialConfig.CreateDefault();
             string cap = cfg.HeroModifierCap == ModifierCapPolicy.VanillaCap ? "" : $" modCap={cfg.HeroModifierCap}";
@@ -71,7 +72,10 @@ namespace CrucibleRestoration
                 $"bag={Bit(cfg.DropEchoBag)} " +
                 $"boons={Bit(cfg.KeepEchoBoons)}" +
                 (cfg.StoryEntrance ? " story=1" : "") +
-                (cfg.DirectAltarBloodSacrifice ? " directSacrifice=1" : "") + cap;
+                (cfg.DirectAltarBloodSacrifice ? " directSacrifice=1" : "") +
+                (BossRushPolicy.Enabled(cfg)
+                    ? $" rushRoster={BossRushPolicy.RosterRevision} vowPct={BrokenVowPolicy.BodyPercentOfKnight}"
+                    : "") + cap + (darak == null ? "" : $" darak={darak}");
 
             uint hash = Fnv1a32(SchemaPrefix);
             hash = Fnv1a32(flags, hash);

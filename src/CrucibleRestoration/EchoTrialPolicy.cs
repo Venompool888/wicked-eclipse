@@ -16,6 +16,21 @@ namespace CrucibleRestoration
 
     public enum StageRoll { Native, Skip, RewardOnly }
 
+    internal enum RoomRecordAction { Native, Reacquire, SkipUnavailable }
+
+    // ReleaseBuffers zeroes the entire BlockList. Reset only clears the element
+    // count, so a live empty list must never be mistaken for a returned buffer.
+    internal readonly record struct RoomBufferState(bool HasPool, bool HasBlocks, int BlockCount, int Count)
+    {
+        private bool Released => !HasPool && !HasBlocks && BlockCount == 0 && Count == 0;
+
+        internal static RoomRecordAction Decide(bool active, RoomBufferState entered, RoomBufferState completed)
+        {
+            if (!entered.Released || !completed.Released) return RoomRecordAction.Native;
+            return active ? RoomRecordAction.SkipUnavailable : RoomRecordAction.Reacquire;
+        }
+    }
+
     public readonly record struct SpokenEntranceProgress(bool MetElsa, bool GuardAdmitted, bool ReachedChamber,
         long BloodDoor = 0, long Whisper = 0, long AtriumElsa = 0,
         long Step010 = 0, bool SacramentComplete = false, bool FirstFootingComplete = false)
@@ -381,6 +396,12 @@ namespace CrucibleRestoration
             return overridesAllowed && config != null && config.AllowFreeOfferingFallback;
         }
 
+        // Native floor art uses the display number. Messages use the zero-based index.
+        internal static int FloorLabelIndex(int positionFloor, int skipped) =>
+            unchecked(positionFloor + skipped - 1);
+
+        internal static bool MissingFloorLabel(int index, int count) => index < 0 || index >= count;
+
         public static bool ShouldDisableStageModifierChoices(EchoTrialConfig config, bool overridesAllowed)
         {
             return overridesAllowed && config != null && config.DisableStageModifierChoices;
@@ -420,6 +441,21 @@ namespace CrucibleRestoration
             return foodBagUnlockReady && ShouldRestoreFoodHealing(config, overridesAllowed) && !interactWasPressed;
         }
 
+        // Single atomic readiness gate for the entire healing-replacement subsystem.
+        // Solo/offline: ALL 4 breakers + FoodBagHookInstalled must be ready so any single
+        // breaker trip reverts food bag, controller suppression, HUD, and Trace Heal together.
+        // Co-op: process-wide hook installation fails open identically on all peers, while
+        // single-peer local breaker trips stay ignored on simulation callbacks for lockstep.
+        public static bool CanUseFoodReplacement(
+            bool foodBagHookInstalled,
+            bool foodBagBreakerReady,
+            bool traceHealBreakerReady,
+            bool cruciblePluginBreakerReady,
+            bool foodHealBreakerReady,
+            bool isCoop) =>
+            foodBagHookInstalled &&
+            (isCoop || (foodBagBreakerReady && traceHealBreakerReady && cruciblePluginBreakerReady && foodHealBreakerReady));
+
         // Fail open to vanilla Trace Heal whenever the [F] food-bag unlock hook is not
         // installed, or (offline) when either healing circuit breaker has tripped so
         // solo players never lose both heals while co-op peers stay lockstep-deterministic.
@@ -432,8 +468,13 @@ namespace CrucibleRestoration
             bool isCoop = false)
         {
             return ShouldRestoreFoodHealing(config, overridesAllowed) &&
-                   foodBagHookInstalled &&
-                   (isCoop || (foodBagBreakerReady && traceHealBreakerReady));
+                   CanUseFoodReplacement(
+                       foodBagHookInstalled,
+                       foodBagBreakerReady,
+                       traceHealBreakerReady,
+                       cruciblePluginBreakerReady: true,
+                       foodHealBreakerReady: true,
+                       isCoop);
         }
 
         public static bool ShouldRunLoopGuards(EchoTrialConfig config, bool overridesAllowed)
@@ -497,6 +538,46 @@ namespace CrucibleRestoration
         }
     }
 
+    internal sealed class BoonScreenHealControlTracker
+    {
+        internal readonly record struct OriginalState(
+            bool HasButton,
+            bool ButtonActive,
+            bool HasCost,
+            bool CostActive,
+            bool HasScale,
+            bool ScaleActive);
+
+        private readonly Dictionary<IntPtr, OriginalState> _saved = new();
+
+        internal int TrackedCount => _saved.Count;
+
+        internal bool Capture(
+            IntPtr screenPtr,
+            bool hasButton,
+            bool buttonActive,
+            bool hasCost,
+            bool costActive,
+            bool hasScale,
+            bool scaleActive)
+        {
+            if (screenPtr == IntPtr.Zero) return false;
+            if (_saved.ContainsKey(screenPtr)) return false;
+            _saved[screenPtr] = new OriginalState(hasButton, buttonActive, hasCost, costActive, hasScale, scaleActive);
+            return true;
+        }
+
+        internal bool TryTakeRestore(IntPtr screenPtr, out OriginalState state)
+        {
+            if (screenPtr != IntPtr.Zero && _saved.Remove(screenPtr, out state))
+                return true;
+            state = default;
+            return false;
+        }
+
+        internal void Clear() => _saved.Clear();
+    }
+
     /// <summary>
     /// Tracks realm session transitions so per-session mutations/caches reset cleanly across main-menu re-entry.
     /// </summary>
@@ -506,6 +587,7 @@ namespace CrucibleRestoration
         internal CoopRuntimeStatus Runtime { get; set; }
         private readonly object _gate = new object();
         private long _sessionEpoch;
+        private long _activeSessionId;
         private bool _inRealm;
         private (int Active, int Connected, string Reason)? _lastFrameDiagnostics;
         private TrialCheck? _reportedPoolState;
@@ -516,7 +598,7 @@ namespace CrucibleRestoration
         private SpokenEntranceProgress? _reportedEntrance;
         private readonly Dictionary<long, bool> _reportedElsaBootstraps = new();
         private readonly Dictionary<long, (bool Bypassed, int ReasonCode)> _reportedElsaProximities = new();
-        private readonly Dictionary<(int Entity, int Hero, bool Verified), (long? Pending, bool Encounter)> _altarChecks = new();
+        private readonly Dictionary<(long EntityRaw, long HeroRaw, bool Verified), (long? Pending, bool Encounter, bool Allowed, long Step)> _altarChecks = new();
         private MasonrySnapshot? _reportedMasonry;
         private MasonryFloorSnapshot? _reportedMasonryFloor;
         private bool _vendorStockApplied;
@@ -534,14 +616,41 @@ namespace CrucibleRestoration
             get { lock (_gate) return _inRealm; }
         }
 
-        public long EnterRealm()
+        public long EnterRealm() => EnterRealm(0);
+
+        internal long EnterRealm(long sessionId)
         {
             lock (_gate)
             {
                 _sessionEpoch++;
+                _activeSessionId = sessionId;
                 _inRealm = true;
                 ResetPerSessionFlagsLocked();
                 return _sessionEpoch;
+            }
+        }
+
+        internal bool TryDetectSessionReplacement(long sessionId) =>
+            TryDetectSessionReplacement(sessionId, out _);
+
+        internal bool TryDetectSessionReplacement(long sessionId, out long previousSessionId)
+        {
+            previousSessionId = 0;
+            if (sessionId == 0) return false;
+            lock (_gate)
+            {
+                if (!_inRealm) return false;
+                if (_activeSessionId == 0)
+                {
+                    _activeSessionId = sessionId;
+                    return false;
+                }
+                if (_activeSessionId == sessionId) return false;
+                previousSessionId = _activeSessionId;
+                _activeSessionId = sessionId;
+                _sessionEpoch++;
+                ResetPerSessionFlagsLocked();
+                return true;
             }
         }
 
@@ -550,6 +659,7 @@ namespace CrucibleRestoration
             lock (_gate)
             {
                 _inRealm = false;
+                _activeSessionId = 0;
                 ResetPerSessionFlagsLocked();
             }
         }
@@ -619,6 +729,15 @@ namespace CrucibleRestoration
             }
         }
 
+        public bool IsCoopParityLogged(string hash)
+        {
+            if (string.IsNullOrEmpty(hash)) return true;
+            lock (_gate)
+            {
+                return string.Equals(_loggedCoopParityHash, hash, StringComparison.Ordinal);
+            }
+        }
+
         public bool TryMarkCoopParityLogged(string hash)
         {
             if (string.IsNullOrEmpty(hash)) return false;
@@ -664,12 +783,14 @@ namespace CrucibleRestoration
         }
 
         // A native rejection skips the offering queries (null), unlike an empty pool (0).
-        internal bool TryReportAltarCheck(int entity, bool verified, long? pending, bool encounter, int hero)
+        // Key by full 64-bit raw handles so recycled entity/hero slots are never conflated.
+        internal bool TryReportAltarCheck(long entity, bool verified, long? pending, bool encounter, long hero,
+            bool allowed = false, long step = 0)
         {
             lock (_gate)
             {
                 var key = (entity, hero, verified);
-                var state = (pending, encounter);
+                var state = (pending, encounter, allowed, step);
                 if (_altarChecks.TryGetValue(key, out var previous) && previous == state) return false;
                 _altarChecks[key] = state;
                 return true;

@@ -17,7 +17,7 @@ namespace CrucibleRestoration.Diagnostics
 
         internal CoopRow(int ms, string text)
         {
-            if (ms < 0 || ms > CoopTraceFormat.MaxMs || !CoopTraceFormat.Valid(text)) throw new InvalidDataException();
+            if (ms < 0 || ms > CoopTraceFormat.MaxMs || !CoopReport.IsValidRowPayload(text)) throw new InvalidDataException();
             Ms = ms;
             Payload = text;
             var words = text.Split(' ');
@@ -25,6 +25,7 @@ namespace CrucibleRestoration.Diagnostics
             for (int i = 1; i < words.Length; i++)
             {
                 int sep = words[i].IndexOf('=');
+                if (sep <= 0) continue;
                 Fields.Add(words[i].Substring(0, sep), words[i].Substring(sep + 1));
             }
         }
@@ -72,6 +73,10 @@ namespace CrucibleRestoration.Diagnostics
                 switch (Tag)
                 {
                     case "[coop-ready]": return "入口状态";
+                    case "[coop-rescue]": return "坠落救援";
+                    case "[coop-dive]": return "入池目标清理";
+                    case "[boss-drop]": return "首领战掉落抑制";
+                    case "[boss-hud]": return "首领血条";
                     case "[coop-runtime]": return "运行状态";
                     case "[session-frame]": return "人数与规则";
                     case "[legacy-roster]": return "旧版人数";
@@ -107,6 +112,16 @@ namespace CrucibleRestoration.Diagnostics
 
     internal sealed partial class CoopReport
     {
+        // Privacy-safe markers emitted when a [coop-runtime] or [hooks] line fails
+        // strict validation so RuntimeCheck never certifies a corrupted peer ready.
+        internal const string InvalidRuntimeFault = "[fault] site=runtime";
+        internal const string InvalidHooksFault = "[fault] site=hooks";
+
+        internal static bool IsValidRowPayload(string text)
+        {
+            return text == InvalidRuntimeFault || text == InvalidHooksFault || CoopTraceFormat.Valid(text);
+        }
+
         // Installation is process-wide. Never infer an effective cap from [rules],
         // or silently select the first of two contradictory installation reports.
         internal sealed class RuntimeCheck
@@ -115,15 +130,19 @@ namespace CrucibleRestoration.Diagnostics
             internal readonly string Description;
             internal readonly bool Ready;
 
-            internal RuntimeCheck(List<CoopRow> rows)
+            internal RuntimeCheck(List<CoopRow> rows, bool forceInvalidRuntime = false, bool forceInvalidHooks = false)
             {
                 var messages = new List<string>();
+                bool hasInvalidHooks = forceInvalidHooks || rows.Any(r => r.Payload == InvalidHooksFault);
+                bool hasInvalidRuntime = forceInvalidRuntime || rows.Any(r => r.Payload == InvalidRuntimeFault);
                 var hooks = rows.Where(r => r.Tag == "[hooks]").Select(r => r.Get("installed")).Distinct().Take(2).ToArray();
+                if (hasInvalidHooks) messages.Add("存在损坏或无法解析的挂钩记录");
                 if (hooks.Length == 0) messages.Add("缺少挂钩成功记录");
                 else if (hooks.Length > 1) messages.Add("挂钩安装记录相互矛盾");
                 else if (hooks[0] == "Partial") messages.Add("挂钩仅部分安装");
                 else if (hooks[0] == "False") messages.Add("挂钩安装失败");
 
+                if (hasInvalidRuntime) messages.Add("存在损坏或无法解析的运行状态记录");
                 var first = rows.FirstOrDefault(r => r.Tag == "[coop-runtime]");
                 if (first == null)
                     messages.Add("缺少运行状态记录，修饰器上限、退出恢复和入口状态未知");
@@ -134,7 +153,8 @@ namespace CrucibleRestoration.Diagnostics
                     Payload = first.Payload;
                     string requested = first.Get("requested"), active = first.Get("active");
                     bool recovery = first.Get("recovery") == "True", entrance = first.Get("entrance") == "True";
-                    Ready = messages.Count == 0 && active == requested && recovery && entrance;
+                    Ready = !hasInvalidHooks && !hasInvalidRuntime && messages.Count == 0 &&
+                        active == requested && recovery && entrance;
                     messages.Add("修饰器上限目标 " + requested + "，实际" + (active == "unknown" ? "未知" : " " + active));
                     messages.Add(recovery ? "退出恢复已就绪" : "退出恢复未就绪");
                     messages.Add(entrance ? "入口已就绪" : "入口未就绪");
@@ -144,18 +164,26 @@ namespace CrucibleRestoration.Diagnostics
         }
 
         internal readonly List<CoopRow> Rows = new List<CoopRow>();
+        internal bool HasRuntimeFault { get; private set; }
+        internal bool HasHooksFault { get; private set; }
         private DateTime _boot, _start;
         internal bool IsLocal { get; private set; }
         internal bool HasExit { get { return Rows.Any(r => r.Tag == "[exit]"); } }
         internal bool HasEngine { get { return Rows.Any(r => r.Get("status") == "verified" ||
             r.Tag == "[disconnect]" || r.Tag == "[save-ok]" || r.Tag == "[save-start]" || r.Tag == "[save-result]"); } }
-        internal bool HasLoss { get { return Rows.Any(r => r.Tag == "[unparsed]" || r.Tag == "[lost]" ||
-            r.Tag == "[limit]" || r.Get("status") == "truncated"); } }
+        internal bool HasLoss { get { return HasRuntimeFault || HasHooksFault || Rows.Any(r => r.Tag == "[unparsed]" || r.Tag == "[lost]" ||
+            r.Tag == "[limit]" || r.Get("status") == "truncated" ||
+            r.Payload == InvalidRuntimeFault || r.Payload == InvalidHooksFault); } }
 
         internal string Find(string tag)
         {
             var row = Rows.FirstOrDefault(r => r.Tag == tag);
             return row == null ? "" : row.Payload;
+        }
+
+        internal bool HasConflict(string tag)
+        {
+            return Rows.Where(r => r.Tag == tag).Select(r => r.Payload).Distinct(StringComparer.Ordinal).Skip(1).Any();
         }
 
         internal static CoopReport Load(string path, bool supplement)
@@ -197,31 +225,81 @@ namespace CrucibleRestoration.Diagnostics
                     throw new InvalidDataException();
                 report.IsLocal = true;
             }
-            bool invalid = false;
+            bool invalid = false, invalidRuntime = false, invalidHooks = false;
             string line;
             int count = 0;
             while ((line = reader.ReadLine()) != null)
             {
                 if (++count > CoopTraceFormat.MaxRows) { invalid = true; break; }
                 int ms, sep = line.IndexOf(' ');
+                string candidatePayload = sep >= 0 ? line.Substring(sep + 1) : line;
                 if (sep <= 0 || sep > 9 || line.Length > CoopTraceFormat.MaxLine + 10 ||
                     !int.TryParse(line.Substring(0, sep), NumberStyles.None, CultureInfo.InvariantCulture, out ms) ||
-                    ms > CoopTraceFormat.MaxMs || !CoopTraceFormat.Valid(line.Substring(sep + 1)))
+                    ms > CoopTraceFormat.MaxMs)
                 {
-                    invalid = true;
+                    ClassifyInvalidLine(candidatePayload, line, ref invalidRuntime, ref invalidHooks, ref invalid);
                     continue;
                 }
-                report.Rows.Add(new CoopRow(ms, line.Substring(sep + 1)));
+                if (!IsValidRowPayload(candidatePayload))
+                {
+                    ClassifyInvalidLine(candidatePayload, line, ref invalidRuntime, ref invalidHooks, ref invalid);
+                    continue;
+                }
+                report.Rows.Add(new CoopRow(ms, candidatePayload));
             }
-            if (report.Rows.Count == 0) throw new InvalidDataException();
+            if (report.Rows.Count == 0 && !invalidRuntime && !invalidHooks) throw new InvalidDataException();
+            report.HasRuntimeFault = invalidRuntime;
+            report.HasHooksFault = invalidHooks;
+            if (invalidRuntime) report.AddMarker(InvalidRuntimeFault);
+            if (invalidHooks) report.AddMarker(InvalidHooksFault);
             if (invalid) report.MarkLoss();
             return report;
         }
 
+        private static void ClassifyInvalidLine(string payload, string rawLine,
+            ref bool invalidRuntime, ref bool invalidHooks, ref bool invalid)
+        {
+            string trimmedPayload = payload.TrimStart();
+            string trimmedRaw = rawLine.TrimStart();
+            string afterFirstWs = string.Empty;
+            int ws = trimmedRaw.IndexOfAny(new[] { ' ', '\t' });
+            if (ws >= 0) afterFirstWs = trimmedRaw.Substring(ws + 1).TrimStart();
+            if (trimmedPayload.StartsWith("[coop-runtime]", StringComparison.Ordinal) ||
+                trimmedRaw.StartsWith("[coop-runtime]", StringComparison.Ordinal) ||
+                afterFirstWs.StartsWith("[coop-runtime]", StringComparison.Ordinal))
+                invalidRuntime = true;
+            else if (trimmedPayload.StartsWith("[hooks]", StringComparison.Ordinal) ||
+                trimmedRaw.StartsWith("[hooks]", StringComparison.Ordinal) ||
+                afterFirstWs.StartsWith("[hooks]", StringComparison.Ordinal))
+                invalidHooks = true;
+            else
+                invalid = true;
+        }
+
+        private static bool IsProtectedMarkerRow(CoopRow row)
+        {
+            return row.Tag == "[coop-runtime]" || row.Tag == "[hooks]" ||
+                row.Payload == InvalidRuntimeFault || row.Payload == InvalidHooksFault;
+        }
+
+        private void AddMarker(string payload)
+        {
+            if (Rows.Count >= CoopTraceFormat.MaxRows)
+            {
+                int victim = -1;
+                for (int i = Rows.Count - 1; i >= 0; i--)
+                {
+                    if (!IsProtectedMarkerRow(Rows[i])) { victim = i; break; }
+                }
+                if (victim >= 0) Rows.RemoveAt(victim);
+                else return;
+            }
+            Rows.Add(new CoopRow(Rows.Count == 0 ? 0 : Rows.Last().Ms, payload));
+        }
+
         private void MarkLoss()
         {
-            if (Rows.Count >= CoopTraceFormat.MaxRows) Rows.RemoveAt(Rows.Count - 1);
-            Rows.Add(new CoopRow(Rows.Count == 0 ? 0 : Rows.Last().Ms, "[unparsed]"));
+            AddMarker("[unparsed]");
         }
 
         internal static CoopReport FromEngine(Stream stream)
@@ -242,6 +320,14 @@ namespace CrucibleRestoration.Diagnostics
             var reader = new EngineSignals(_boot, _start);
             var seen = Rows.GroupBy(r => r.Key).ToDictionary(g => g.Key, g => g.Count());
             bool overflow = false;
+            long reportedEngineLost = 0;
+            foreach (var row in Rows)
+            {
+                int parsedLost;
+                if (row.Tag == "[lost]" && row.Get("source") != "queue" &&
+                    int.TryParse(row.Get("count"), NumberStyles.None, CultureInfo.InvariantCulture, out parsedLost))
+                    reportedEngineLost += parsedLost;
+            }
             Action<int, string> add = (ms, message) =>
             {
                 var item = new CoopRow(ms, message);
@@ -258,8 +344,15 @@ namespace CrucibleRestoration.Diagnostics
                 reader.Poll(stream, add);
                 if (stream.Position <= before) break;
             }
+            if (!reader.Stopped && !overflow) reader.Flush(add);
             if (!reader.Verified) return false;
             if (!Rows.Any(r => r.Get("status") == "verified")) add(0, "[engine] status=verified");
+            if (reader.DroppedLines > 0)
+            {
+                long missingLost = reader.DroppedLines - reportedEngineLost;
+                if (missingLost > 0)
+                    add(CoopTraceFormat.MaxMs, "[lost] count=" + missingLost.ToString(CultureInfo.InvariantCulture) + " source=engine");
+            }
             if (reader.Truncated) add(CoopTraceFormat.MaxMs, "[engine] status=truncated");
             if (overflow) MarkLoss();
             return true;
@@ -271,7 +364,7 @@ namespace CrucibleRestoration.Diagnostics
             output.AppendLine(CoopTraceFormat.ExportMagic);
             foreach (var row in Rows)
             {
-                if (!CoopTraceFormat.Valid(row.Payload)) throw new InvalidDataException();
+                if (!IsValidRowPayload(row.Payload)) throw new InvalidDataException();
                 output.AppendLine(row.Key);
             }
             return output.ToString();
@@ -366,7 +459,7 @@ namespace CrucibleRestoration.Diagnostics
                 }
                 if (rules != null && (rules.Get("multiplayer") != "True" || rules.Get("trial") != "True" || rules.Get("legacy") != "True"))
                     result.AppendLine("请核对联机开关、第一试炼和同世界入口，至少一项未开启。");
-                result.AppendLine(new RuntimeCheck(Rows).Description);
+                result.AppendLine(new RuntimeCheck(Rows, HasRuntimeFault, HasHooksFault).Description);
                 if (!melonOnly) result.AppendLine(HasExit ? "已记录正常退出回调。" : "未记录退出。可能仍在运行、日志不完整或进程中断。");
             }
             if (!HasEngine) result.AppendLine("未匹配本次引擎日志，保存和断线情况未知。");
